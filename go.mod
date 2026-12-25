@@ -3,9 +3,11 @@ module github.com/chinmay-sawant/own-browser
 go 1.27.5
 
 require (
-	github.com/chinmay-sawant/ownframe v0.0.17
-	github.com/chinmay-sawant/skialess/ebiten v0.2.0
+	github.com/chinmay-sawant/blinkless v0.2.3
+	github.com/chinmay-sawant/ownframe v0.0.18
+	github.com/chinmay-sawant/skialess/ebiten v0.2.1
 	github.com/hajimehoshi/ebiten/v2 v2.10.7
+	github.com/hajimehoshi/ekuma v0.6.1
 	golang.org/x/image v0.49.0
 	golang.org/x/net v0.65.0
 )
@@ -20,8 +22,7 @@ require (
 	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/benoitkugler/textlayout v0.3.2 // indirect
 	github.com/benoitkugler/textprocessing v0.0.6 // indirect
-	github.com/chinmay-sawant/blinkless v0.2.2 // indirect
-	github.com/chinmay-sawant/skialess v0.2.0 // indirect
+	github.com/chinmay-sawant/skialess v0.2.1 // indirect
 	github.com/ebitengine/gomobile v0.0.0-20260820040257-d11f821a26a6 // indirect
 	github.com/ebitengine/hideconsole v1.0.0 // indirect
 	github.com/ebitengine/oto/v3 v3.5.1 // indirect
@@ -29,7 +30,6 @@ require (
 	github.com/go-fonts/latin-modern v0.3.3 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 // indirect
-	github.com/hajimehoshi/ekuma v0.6.1 // indirect
 	github.com/jfreymuth/pulse v0.1.3 // indirect
 	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef // indirect
 	github.com/srwiley/scanx v0.0.0-20190309010443-e94503791388 // indirect
