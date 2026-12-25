@@ -1,0 +1,378 @@
+package shell
+
+import (
+	"context"
+	"net/url"
+	"path"
+	"strings"
+
+	"github.com/chinmay-sawant/own-browser/internal/navigation"
+	"github.com/chinmay-sawant/own-browser/internal/render"
+	"github.com/chinmay-sawant/own-browser/internal/resource"
+	"github.com/chinmay-sawant/ownframe"
+)
+
+const (
+	docBudgetBytes int64 = 16 << 20
+	maxStyleBytes  int64 = 2 << 20
+)
+
+type docAssets struct {
+	ctx          context.Context
+	gen          uint64
+	policy       string
+	baseURL      *url.URL
+	baseHTML     string
+	lastGoodHTML string
+	scheduler    *resource.Scheduler
+	budget       *resource.Budget
+	slots        *resource.StylesheetSlots
+	out          chan<- resource.Completion
+
+	styleSlots     map[string][]int
+	images         map[string]render.VerifiedImage
+	scheduledFonts map[string]bool
+	fontURIs       map[string]string
+	fonts          render.FontDiagnostics
+}
+
+func (r *reader) cancelAssets() {
+	if r.assetCancel != nil {
+		r.assetCancel()
+		r.assetCancel = nil
+	}
+	r.docAssets = nil
+}
+
+func (r *reader) startAssets(entry navigation.Entry, disc resource.Discovery) {
+	if entry.Embedded || entry.URL == nil {
+		return
+	}
+	fetcher, ok := r.client.(resource.AssetFetcher)
+	if !ok {
+		return
+	}
+	hasExternal := false
+	for _, s := range disc.Stylesheets {
+		if !s.Inline && s.URL != nil {
+			hasExternal = true
+			break
+		}
+	}
+	if !hasExternal {
+		for _, img := range disc.Images {
+			if img.URL != nil {
+				hasExternal = true
+				break
+			}
+		}
+	}
+	if !hasExternal {
+		return
+	}
+	if r.assets == nil {
+		r.assets = make(chan resource.Completion, 64)
+	}
+
+	ctx, cancel := context.WithCancel(r.ctx)
+	r.assetCancel = cancel
+
+	baseURL := entry.Base
+	if baseURL == nil {
+		baseURL = entry.URL
+	}
+	baseHTML := entry.BaseHTML
+	if baseHTML == "" {
+		baseHTML = entry.HTML
+	}
+	budget := resource.NewBudget(docBudgetBytes)
+	d := &docAssets{
+		ctx:          ctx,
+		gen:          r.assetGen,
+		policy:       entry.URL.Scheme + "://" + entry.URL.Host,
+		baseURL:      baseURL,
+		baseHTML:     baseHTML,
+		lastGoodHTML: entry.HTML,
+		budget:       budget,
+		scheduler: resource.NewScheduler(fetcher, resource.SchedulerConfig{
+			StyleConcurrency: 4,
+			MediaConcurrency: 4,
+			Budget:           budget,
+		}),
+		slots:          resource.NewStylesheetSlots(disc.Stylesheets),
+		out:            r.assets,
+		styleSlots:     make(map[string][]int),
+		images:         make(map[string]render.VerifiedImage),
+		scheduledFonts: make(map[string]bool),
+		fontURIs:       make(map[string]string),
+	}
+	r.docAssets = d
+
+	for i, spec := range disc.Stylesheets {
+		if spec.Inline || spec.URL == nil {
+			continue
+		}
+		d.scheduleStyle(i, spec.URL)
+	}
+	seenImg := make(map[string]bool, len(disc.Images))
+	for _, img := range disc.Images {
+		if img.URL == nil {
+			continue
+		}
+		keyURL := img.URL.String()
+		if seenImg[keyURL] {
+			continue
+		}
+		seenImg[keyURL] = true
+		d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindImage), img.URL, render.DefaultImageLimits.MaxBytes, d.out)
+	}
+}
+
+func (d *docAssets) requestKey(rawURL string, kind resource.Kind) resource.RequestKey {
+	return resource.RequestKey{
+		URL:         rawURL,
+		Kind:        kind,
+		Policy:      d.policy,
+		Credentials: "omit",
+	}
+}
+
+func (d *docAssets) scheduleStyle(slotID int, target *url.URL) {
+	if target == nil {
+		d.slots.Fail(slotID)
+		return
+	}
+	keyURL := target.String()
+	d.styleSlots[keyURL] = append(d.styleSlots[keyURL], slotID)
+	d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindStylesheet), target, maxStyleBytes, d.out)
+}
+
+func (d *docAssets) scheduleFont(target *url.URL) {
+	if target == nil {
+		return
+	}
+	keyURL := target.String()
+	if d.scheduledFonts[keyURL] {
+		return
+	}
+	d.scheduledFonts[keyURL] = true
+	d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindFont), target, render.MaxFontBytes, d.out)
+}
+
+func (d *docAssets) apply(page *ownframe.Page, comp resource.Completion) (needHTMLReload, needRedraw bool) {
+	switch comp.Key.Kind {
+	case resource.KindStylesheet:
+		slotIDs := d.styleSlots[comp.Key.URL]
+		if len(slotIDs) == 0 {
+			return false, false
+		}
+		delete(d.styleSlots, comp.Key.URL)
+		if comp.Err != nil {
+			for _, id := range slotIDs {
+				d.slots.Fail(id)
+			}
+			return false, false
+		}
+		rawCSS := string(comp.Response.Body)
+		finalURL := comp.Response.URL
+		if finalURL == nil {
+			finalURL, _ = url.Parse(comp.Key.URL)
+		}
+		normalizedCSS, fontURLs := normalizeCSSURLs(rawCSS, finalURL)
+		for _, fontURL := range fontURLs {
+			d.scheduleFont(fontURL)
+		}
+		for _, id := range slotIDs {
+			children, err := d.slots.Complete(id, finalURL, normalizedCSS)
+			if err != nil {
+				continue
+			}
+			for _, child := range children {
+				d.scheduleStyle(child.ID, child.URL)
+			}
+		}
+		return true, false
+
+	case resource.KindImage:
+		if comp.Err != nil || page == nil {
+			return false, false
+		}
+		img, err := render.VerifyImage(comp.Response.Body, render.DefaultImageLimits)
+		if err != nil {
+			return false, false
+		}
+		render.ApplyImage(page, comp.Key.URL, img)
+		d.images[comp.Key.URL] = img
+		return false, true
+
+	case resource.KindFont:
+		if comp.Err != nil {
+			d.fonts.RecordRejection(comp.Key.URL, comp.Err)
+			return false, false
+		}
+		vf, err := render.VerifyFont(comp.Response.Body, render.MaxFontBytes)
+		if err != nil {
+			d.fonts.RecordRejection(comp.Key.URL, err)
+			return false, false
+		}
+		uri, ok := render.FontDataURI(vf)
+		if !ok {
+			d.fonts.RecordRejection(comp.Key.URL, render.ErrFontFormat)
+			return false, false
+		}
+		d.fontURIs[comp.Key.URL] = uri
+		return true, false
+	}
+	return false, false
+}
+
+func (d *docAssets) currentHTML() string {
+	assembled := d.slots.Assemble()
+	rewritten := resource.RewriteCSS(assembled, d.baseURL, func(resolved *url.URL) (string, bool) {
+		if resolved == nil {
+			return "", false
+		}
+		uri, ok := d.fontURIs[resolved.String()]
+		return uri, ok
+	})
+	return injectCSS(d.baseHTML, rewritten)
+}
+
+func (r *reader) drainAssets() bool {
+	if r.assets == nil {
+		return false
+	}
+	var (
+		processed      bool
+		needHTMLReload bool
+		needRedraw     bool
+	)
+	for {
+		select {
+		case comp := <-r.assets:
+			processed = true
+			if comp.Generation != r.assetGen || r.docAssets == nil || r.docAssets.gen != comp.Generation {
+				continue
+			}
+			reload, redraw := r.docAssets.apply(r.page, comp)
+			if reload {
+				needHTMLReload = true
+			}
+			if redraw {
+				needRedraw = true
+			}
+		default:
+			goto done
+		}
+	}
+done:
+	if !processed || r.page == nil || r.docAssets == nil {
+		return processed
+	}
+	if needHTMLReload {
+		html := r.docAssets.currentHTML()
+		if len(html) <= ownframe.MaxSourceSize {
+			if err := render.UpdateDocument(r.ctx, r.page, html); err == nil && r.page.Probe().Display() != nil {
+				r.docAssets.lastGoodHTML = html
+				r.refreshPageLayout()
+			} else if r.page.Probe().Display() == nil && r.docAssets.lastGoodHTML != "" {
+				// Restore the last valid display if a stylesheet update invalidated it.
+				_ = render.UpdateDocument(r.ctx, r.page, r.docAssets.lastGoodHTML)
+				r.refreshPageLayout()
+			}
+		}
+	} else if needRedraw {
+		if err := r.page.Redraw(r.ctx); err == nil && r.page.Probe().Display() != nil {
+			r.refreshPageLayout()
+		}
+	}
+	return true
+}
+
+func (r *reader) refreshPageLayout() {
+	if r.page == nil || r.page.Probe().Display() == nil {
+		return
+	}
+	r.links, r.fixedFills = targets(r.page)
+	if r.focused >= len(r.links) {
+		r.focused = -1
+	}
+	r.setScroll(r.scroll)
+	r.dirty = true
+}
+
+// normalizeCSSURLs rewrites non-@import url(...) references in css to their
+// resolved absolute URLs relative to base (preserving @import rules for
+// StylesheetSlots.Complete) and returns any font URLs referenced by the sheet.
+func normalizeCSSURLs(css string, base *url.URL) (string, []*url.URL) {
+	info := resource.ParseCSS(css, base)
+	if len(info.URLs) == 0 {
+		return css, nil
+	}
+
+	var (
+		fonts []*url.URL
+		b     strings.Builder
+		pos   int
+	)
+	b.Grow(len(css))
+	for _, ref := range info.URLs {
+		if ref.Start < pos {
+			continue
+		}
+		b.WriteString(css[pos:ref.Start])
+		if ref.URL != nil && (ref.URL.Scheme == "http" || ref.URL.Scheme == "https") {
+			b.WriteString(`url("`)
+			b.WriteString(ref.URL.String())
+			b.WriteString(`")`)
+			if isFontURL(ref.URL) || inFontFaceRule(css, ref.Start) {
+				fonts = append(fonts, ref.URL)
+			}
+		} else {
+			b.WriteString(`url("")`)
+		}
+		pos = ref.End
+	}
+	b.WriteString(css[pos:])
+	return b.String(), fonts
+}
+
+func isFontURL(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	switch strings.ToLower(path.Ext(u.Path)) {
+	case ".woff2", ".woff", ".ttf", ".otf":
+		return true
+	default:
+		return false
+	}
+}
+
+func inFontFaceRule(css string, offset int) bool {
+	if offset <= 0 || offset > len(css) {
+		return false
+	}
+	// Walk backwards from offset to find the innermost unclosed '{'.
+	depth := 0
+	openIdx := -1
+	for i := offset - 1; i >= 0; i-- {
+		switch css[i] {
+		case '}':
+			depth++
+		case '{':
+			if depth == 0 {
+				openIdx = i
+				goto found
+			}
+			depth--
+		}
+	}
+found:
+	if openIdx < 0 {
+		return false
+	}
+	prefix := strings.TrimSpace(css[:openIdx])
+	return len(prefix) >= len("@font-face") &&
+		strings.EqualFold(prefix[len(prefix)-len("@font-face"):], "@font-face")
+}

@@ -12,12 +12,14 @@ import (
 
 	"github.com/chinmay-sawant/own-browser/internal/navigation"
 	"github.com/chinmay-sawant/own-browser/internal/render"
+	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"github.com/chinmay-sawant/ownframe"
 )
 
 type result struct {
 	id     uint64
 	entry  navigation.Entry
+	disc   resource.Discovery
 	err    error
 	reload bool
 }
@@ -32,6 +34,7 @@ type reader struct {
 	ctx                   context.Context
 	client                loader
 	results               chan result
+	assets                chan resource.Completion
 	history               navigation.History
 	page                  *ownframe.Page
 	width, height, scroll int
@@ -41,6 +44,11 @@ type reader struct {
 	message               string
 	address               editor
 	dirty                 bool
+	devTools              bool
+
+	assetGen    uint64
+	assetCancel context.CancelFunc
+	docAssets   *docAssets
 }
 
 func (r *reader) submit(raw string) {
@@ -74,22 +82,26 @@ func (r *reader) open(u *url.URL, embedded, reload bool) {
 	if !reload && samePage && (u.Fragment != "" || current.URL.Fragment != "") {
 		dest := r.anchor(r.page, u.Fragment)
 		entry, _ := r.history.Fragment(u, r.scroll, dest)
-		r.show(r.page, entry)
+		r.show(r.page, entry, resource.Discovery{})
 		return
 	}
 	ctx, id := r.history.Begin(r.ctx, reload)
 	client, results := r.client, r.results
 	go func() {
-		entry, err := loadDocument(ctx, client, u, embedded)
+		entry, disc, err := loadDocument(ctx, client, u, embedded)
 		select {
-		case results <- result{id: id, entry: entry, err: err, reload: reload}:
+		case results <- result{id: id, entry: entry, disc: disc, err: err, reload: reload}:
 		case <-ctx.Done():
 		}
 	}()
 }
 
 func (r *reader) prepare(e navigation.Entry) (*ownframe.Page, error) {
-	page, err := render.NewSize(r.ctx, e.HTML, r.width, r.height)
+	var opts []ownframe.Option
+	if r.devTools {
+		opts = append(opts, ownframe.WithPerf(true))
+	}
+	page, err := render.NewSizeWithOptions(r.ctx, e.HTML, r.width, r.height, opts...)
 	if err != nil {
 		return nil, errors.New("cannot lay out this page")
 	}
@@ -121,7 +133,7 @@ func (r *reader) finish(res result) {
 		e.Scroll = r.anchor(page, e.URL.Fragment)
 	}
 	if r.history.Commit(res.id, e, r.scroll) {
-		r.show(page, e)
+		r.show(page, e, res.disc)
 	}
 }
 
@@ -136,10 +148,15 @@ func (r *reader) move(delta int) {
 		return
 	}
 	r.history.Move(delta, r.scroll)
-	r.show(p, entry)
+	r.show(p, entry, resource.Discovery{})
 }
 
-func (r *reader) show(p *ownframe.Page, entry navigation.Entry) {
+func (r *reader) show(p *ownframe.Page, entry navigation.Entry, disc resource.Discovery) {
+	samePage := p == r.page
+	if !samePage {
+		r.cancelAssets()
+		r.assetGen++
+	}
 	r.page = p
 	r.links, r.fixedFills = targets(p)
 	r.focused = -1
@@ -153,6 +170,9 @@ func (r *reader) show(p *ownframe.Page, entry navigation.Entry) {
 	if entry.Status >= 400 {
 		r.message = fmt.Sprintf("HTTP %d", entry.Status)
 	}
+	if !samePage {
+		r.startAssets(entry, disc)
+	}
 }
 
 func (r *reader) resize(w, h int) {
@@ -161,10 +181,19 @@ func (r *reader) resize(w, h int) {
 	}
 	r.width, r.height = w, h
 	if e, ok := r.history.Current(); ok {
+		if r.docAssets != nil && r.docAssets.lastGoodHTML != "" {
+			e.HTML = r.docAssets.lastGoodHTML
+		}
 		page, err := r.prepare(e)
 		if err != nil {
 			r.message = err.Error()
 			return
+		}
+		if r.docAssets != nil && len(r.docAssets.images) > 0 {
+			for src, img := range r.docAssets.images {
+				render.ApplyImage(page, src, img)
+			}
+			_ = page.Redraw(r.ctx)
 		}
 		r.page = page
 		r.links, r.fixedFills = targets(page)
@@ -191,7 +220,11 @@ func (r *reader) setScroll(y int) {
 	if r.page == nil {
 		return
 	}
-	y = max(0, min(y, r.page.Probe().Display().Height-r.height))
+	d := r.page.Probe().Display()
+	if d == nil {
+		return
+	}
+	y = max(0, min(y, d.Height-r.height))
 	if y != r.scroll {
 		r.scroll = y
 		r.dirty = true
@@ -200,8 +233,14 @@ func (r *reader) setScroll(y int) {
 
 func targets(page *ownframe.Page) ([]link, []image.Rectangle) {
 	fixed := []image.Rectangle{}
-	d := page.Probe().Display()
 	links := []link{}
+	if page == nil {
+		return links, fixed
+	}
+	d := page.Probe().Display()
+	if d == nil {
+		return links, fixed
+	}
 	px := func(v float64) int { return int(math.Round(v / d.PointsPerPixel)) }
 	for _, op := range d.Ops {
 		href := op.LinkURI()

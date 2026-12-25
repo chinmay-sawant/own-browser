@@ -5,6 +5,7 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"time"
 
 	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"github.com/chinmay-sawant/ownframe"
@@ -16,7 +17,7 @@ import (
 	"golang.org/x/image/font/gofont/goregular"
 )
 
-const barHeight = 78
+const barHeight = 108
 
 type game struct {
 	*reader
@@ -24,6 +25,7 @@ type game struct {
 	lastDisplay *ownframe.Display
 	viewport    *ebiten.Image
 	font        *text.GoTextFaceSource
+	dev         devStats
 }
 
 // Run keeps the browser controls outside the page's paint and input bounds.
@@ -32,7 +34,17 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r := &reader{ctx: ctx, width: 960, height: 640, focused: -1, client: resource.NewClient(), results: make(chan result, 1)}
+	r := &reader{
+		ctx:      ctx,
+		width:    960,
+		height:   640,
+		focused:  -1,
+		devTools: true,
+		client:   resource.NewClient(),
+		results:  make(chan result, 1),
+		assets:   make(chan resource.Completion, 64),
+	}
+	defer r.cancelAssets()
 	defer r.history.Stop()
 	g := &game{reader: r, font: face}
 	r.submit(homeURL)
@@ -63,7 +75,7 @@ func (g *game) Update() error {
 	cursor := ebiten.CursorShapeDefault
 	if a := toolbarButton(x, y, g.width); a == address {
 		cursor = ebiten.CursorShapeText
-	} else if a != none || g.linkAt(image.Pt(x, y-barHeight)) >= 0 {
+	} else if a != none || hitDevButton(x, y, g.width) || bookmarkAt(x, y, g.width) >= 0 || g.linkAt(image.Pt(x, y-barHeight)) >= 0 {
 		cursor = ebiten.CursorShapePointer
 	}
 	ebiten.SetCursorShape(cursor)
@@ -72,47 +84,53 @@ func (g *game) Update() error {
 		g.finish(result)
 	default:
 	}
+	g.drainAssets()
+	if g.devTools {
+		g.dev.sample(time.Now())
+	}
 	return nil
 }
 
 func (g *game) Draw(screen *ebiten.Image) {
 	screen.Fill(color.White)
 	if g.page != nil {
-		size := image.Pt(g.width, g.height)
-		if g.viewport == nil || g.viewport.Bounds().Size() != size {
-			if g.viewport != nil {
-				g.viewport.Deallocate()
+		if d := g.page.Probe().Display(); d != nil {
+			size := image.Pt(g.width, g.height)
+			if g.viewport == nil || g.viewport.Bounds().Size() != size {
+				if g.viewport != nil {
+					g.viewport.Deallocate()
+				}
+				g.viewport = ebiten.NewImage(size.X, size.Y)
+				g.dirty = true
 			}
-			g.viewport = ebiten.NewImage(size.X, size.Y)
-			g.dirty = true
-		}
-		d := g.page.Probe().Display()
-		if g.lastDisplay != d {
-			if g.lastDisplay != nil {
-				g.renderer.EvictDisplay(g.lastDisplay)
+			if g.lastDisplay != d {
+				if g.lastDisplay != nil {
+					g.renderer.EvictDisplay(g.lastDisplay)
+				}
+				g.lastDisplay = d
 			}
-			g.lastDisplay = d
-		}
-		if g.dirty {
-			g.viewport.Fill(color.White)
-			g.renderer.DrawUnfixed(g.viewport, d, 0, -float64(g.scroll))
-			g.renderer.DrawFixed(g.viewport, d)
-			g.dirty = false
-		}
-		var op ebiten.DrawImageOptions
-		op.GeoM.Translate(0, barHeight)
-		screen.DrawImage(g.viewport, &op)
-		if g.focused >= 0 {
-			b := g.bounds(g.links[g.focused]).Inset(-2).Intersect(g.viewport.Bounds())
-			if !b.Empty() {
-				vector.StrokeRect(screen, float32(b.Min.X), float32(b.Min.Y+barHeight), float32(b.Dx()), float32(b.Dy()), 2, accent, true)
+			if g.dirty {
+				g.viewport.Fill(color.White)
+				g.renderer.DrawUnfixed(g.viewport, d, 0, -float64(g.scroll))
+				g.renderer.DrawFixed(g.viewport, d)
+				g.dirty = false
 			}
-		}
-		if d.Height > g.height {
-			thumb := max(20, g.height*g.height/d.Height)
-			top := barHeight + g.scroll*(g.height-thumb)/(d.Height-g.height)
-			vector.FillRect(screen, float32(g.width-6), float32(top), 5, float32(thumb), muted, false)
+			var op ebiten.DrawImageOptions
+			op.GeoM.Translate(0, barHeight)
+			screen.DrawImage(g.viewport, &op)
+			if g.focused >= 0 && g.focused < len(g.links) {
+				b := g.bounds(g.links[g.focused]).Inset(-2).Intersect(g.viewport.Bounds())
+				if !b.Empty() {
+					vector.StrokeRect(screen, float32(b.Min.X), float32(b.Min.Y+barHeight), float32(b.Dx()), float32(b.Dy()), 2, accent, true)
+				}
+			}
+			if d.Height > g.height {
+				thumb := max(20, g.height*g.height/d.Height)
+				top := barHeight + g.scroll*(g.height-thumb)/(d.Height-g.height)
+				vector.FillRect(screen, float32(g.width-6), float32(top), 5, float32(thumb), muted, false)
+			}
 		}
 	}
 	g.toolbar(screen)
+	g.drawDevTools(screen)
 }

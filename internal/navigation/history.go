@@ -9,6 +9,7 @@ import (
 type Entry struct {
 	URL, Base   *url.URL
 	Title, HTML string
+	BaseHTML    string
 	Scroll      int
 	Status      int
 	Embedded    bool

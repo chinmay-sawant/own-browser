@@ -1,0 +1,769 @@
+package script
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/chinmay-sawant/own-browser/internal/document"
+	"github.com/chinmay-sawant/own-browser/internal/loop"
+	"github.com/hajimehoshi/ekuma"
+)
+
+func (r *Runtime) installDOM(ctx context.Context, global ekuma.Value) error {
+	objCtor, err := global.Get(ctx, "Object")
+	if err != nil {
+		return err
+	}
+	r.objectCreate, err = objCtor.Get(ctx, "create")
+	if err != nil {
+		return err
+	}
+	defineProp, err := objCtor.Get(ctx, "defineProperty")
+	if err != nil {
+		return err
+	}
+
+	proto := r.vm.ValueOf(map[string]any{})
+	r.nodeProto = proto
+
+	defAccessor := func(target ekuma.Value, name string, getter, setter ekuma.Func) error {
+		desc := map[string]any{
+			"configurable": true,
+			"enumerable":   true,
+		}
+		if getter != nil {
+			desc["get"] = r.vm.FuncOf("get "+name, getter)
+		}
+		if setter != nil {
+			desc["set"] = r.vm.FuncOf("set "+name, setter)
+		}
+		_, err := defineProp.Invoke(ctx, target, name, desc)
+		return err
+	}
+
+	// Node / Element properties on nodeProto.
+	if err := defAccessor(proto, "id", r.nodeGetID, r.nodeSetID); err != nil {
+		return err
+	}
+	if err := defAccessor(proto, "textContent", r.nodeGetTextContent, r.nodeSetTextContent); err != nil {
+		return err
+	}
+	if err := defAccessor(proto, "innerHTML", r.nodeGetInnerHTML, r.nodeSetInnerHTML); err != nil {
+		return err
+	}
+	if err := defAccessor(proto, "children", r.nodeGetChildren, nil); err != nil {
+		return err
+	}
+	if err := defAccessor(proto, "childNodes", r.nodeGetChildNodes, nil); err != nil {
+		return err
+	}
+	if err := defAccessor(proto, "firstChild", r.nodeGetFirstChild, nil); err != nil {
+		return err
+	}
+	if err := defAccessor(proto, "lastChild", r.nodeGetLastChild, nil); err != nil {
+		return err
+	}
+	if err := defAccessor(proto, "parentNode", r.nodeGetParentNode, nil); err != nil {
+		return err
+	}
+	if err := defAccessor(proto, "nextSibling", r.nodeGetNextSibling, nil); err != nil {
+		return err
+	}
+	if err := defAccessor(proto, "previousSibling", r.nodeGetPrevSibling, nil); err != nil {
+		return err
+	}
+	if err := defAccessor(proto, "tagName", r.nodeGetTagName, nil); err != nil {
+		return err
+	}
+	if err := defAccessor(proto, "nodeType", r.nodeGetNodeType, nil); err != nil {
+		return err
+	}
+
+	// Node / Element methods on nodeProto.
+	methods := map[string]ekuma.Func{
+		"appendChild":         r.nodeAppendChild,
+		"insertBefore":        r.nodeInsertBefore,
+		"replaceChild":        r.nodeReplaceChild,
+		"removeChild":         r.nodeRemoveChild,
+		"remove":              r.nodeRemove,
+		"getAttribute":        r.nodeGetAttribute,
+		"setAttribute":        r.nodeSetAttribute,
+		"removeAttribute":     r.nodeRemoveAttribute,
+		"hasAttribute":        r.nodeHasAttribute,
+		"querySelector":       r.nodeQuerySelector,
+		"querySelectorAll":    r.nodeQuerySelectorAll,
+		"matches":             r.nodeMatches,
+		"addEventListener":    r.nodeAddEventListener,
+		"removeEventListener": r.nodeRemoveEventListener,
+	}
+	for name, fn := range methods {
+		if err := proto.Set(ctx, name, r.vm.FuncOf(name, fn)); err != nil {
+			return err
+		}
+	}
+
+	// Build the document host object.
+	docObj := r.vm.ValueOf(map[string]any{
+		"getElementById":         r.vm.FuncOf("getElementById", r.docGetElementById),
+		"querySelector":          r.vm.FuncOf("querySelector", r.docQuerySelector),
+		"querySelectorAll":       r.vm.FuncOf("querySelectorAll", r.docQuerySelectorAll),
+		"createElement":          r.vm.FuncOf("createElement", r.docCreateElement),
+		"createTextNode":         r.vm.FuncOf("createTextNode", r.docCreateTextNode),
+		"createDocumentFragment": r.vm.FuncOf("createDocumentFragment", r.docCreateDocumentFragment),
+		"addEventListener":       r.vm.FuncOf("addEventListener", r.nodeAddEventListener),
+		"removeEventListener":    r.vm.FuncOf("removeEventListener", r.nodeRemoveEventListener),
+	})
+	docObj.SetHostData(r.doc.Root())
+
+	if err := defAccessor(docObj, "body", func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+		return r.wrapNode(ctx, r.doc.Body())
+	}, nil); err != nil {
+		return err
+	}
+	if err := defAccessor(docObj, "head", func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+		return r.wrapNode(ctx, r.doc.Head())
+	}, nil); err != nil {
+		return err
+	}
+
+	return global.Set(ctx, "document", docObj)
+}
+
+func (r *Runtime) wrapNode(ctx context.Context, n *document.Node) (ekuma.Value, error) {
+	if n == nil {
+		return ekuma.Null(), nil
+	}
+	key := n.Key()
+
+	r.tableMu.Lock()
+	if existing, ok := r.wrappers[key]; ok {
+		r.tableMu.Unlock()
+		return existing, nil
+	}
+	r.tableMu.Unlock()
+
+	obj, err := r.objectCreate.Invoke(ctx, r.nodeProto)
+	if err != nil {
+		return ekuma.Undefined(), err
+	}
+	obj.SetHostData(n)
+
+	r.tableMu.Lock()
+	if existing, ok := r.wrappers[key]; ok {
+		r.tableMu.Unlock()
+		return existing, nil
+	}
+	r.wrappers[key] = obj
+	r.tableMu.Unlock()
+	return obj, nil
+}
+
+func (r *Runtime) wrapNodeSlice(ctx context.Context, nodes []*document.Node) (any, error) {
+	out := make([]any, len(nodes))
+	for i, n := range nodes {
+		w, err := r.wrapNode(ctx, n)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = w
+	}
+	return out, nil
+}
+
+func unwrapNode(v ekuma.Value) (*document.Node, bool) {
+	if v.IsNull() || v.IsUndefined() {
+		return nil, false
+	}
+	n, ok := v.HostData().(*document.Node)
+	return n, ok && n != nil
+}
+
+func requireThisNode(this ekuma.Value) (*document.Node, error) {
+	n, ok := unwrapNode(this)
+	if !ok {
+		return nil, errors.New("illegal invocation: receiver is not a DOM node")
+	}
+	return n, nil
+}
+
+func (r *Runtime) nodeBySerial(serial loop.NodeID) *document.Node {
+	if serial == 0 {
+		return nil
+	}
+	n, ok := r.doc.NodeByKey(document.NodeKey{
+		Document: r.doc.ID(),
+		Serial:   uint64(serial),
+	})
+	if !ok {
+		return nil
+	}
+	return n
+}
+
+// --- document methods ---
+
+func (r *Runtime) docGetElementById(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	if len(args) < 1 {
+		return nil, nil
+	}
+	n := r.doc.GetElementByID(formatJSValue(args[0]))
+	return r.wrapNode(ctx, n)
+}
+
+func (r *Runtime) docQuerySelector(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	if len(args) < 1 {
+		return nil, errors.New("querySelector requires a selector argument")
+	}
+	n, err := r.doc.QuerySelector(formatJSValue(args[0]))
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNode(ctx, n)
+}
+
+func (r *Runtime) docQuerySelectorAll(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	if len(args) < 1 {
+		return nil, errors.New("querySelectorAll requires a selector argument")
+	}
+	nodes, err := r.doc.QuerySelectorAll(formatJSValue(args[0]))
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNodeSlice(ctx, nodes)
+}
+
+func (r *Runtime) docCreateElement(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	if len(args) < 1 {
+		return nil, errors.New("createElement requires a tag name")
+	}
+	return r.wrapNode(ctx, r.doc.CreateElement(formatJSValue(args[0])))
+}
+
+func (r *Runtime) docCreateTextNode(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	data := ""
+	if len(args) >= 1 {
+		data = formatJSValue(args[0])
+	}
+	return r.wrapNode(ctx, r.doc.CreateTextNode(data))
+}
+
+func (r *Runtime) docCreateDocumentFragment(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	return r.wrapNode(ctx, r.doc.CreateDocumentFragment())
+}
+
+// --- node property getters & setters ---
+
+func (r *Runtime) nodeGetID(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	return n.ID(), nil
+}
+
+func (r *Runtime) nodeSetID(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	val := ""
+	if len(args) >= 1 && !args[0].IsNull() && !args[0].IsUndefined() {
+		val = formatJSValue(args[0])
+	}
+	n.SetID(val)
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) nodeGetTextContent(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	return n.TextContent(), nil
+}
+
+func (r *Runtime) nodeSetTextContent(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	val := ""
+	if len(args) >= 1 && !args[0].IsNull() && !args[0].IsUndefined() {
+		val = formatJSValue(args[0])
+	}
+	n.SetTextContent(val)
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) nodeGetInnerHTML(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	return n.InnerHTML(), nil
+}
+
+func (r *Runtime) nodeSetInnerHTML(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	val := ""
+	if len(args) >= 1 && !args[0].IsNull() && !args[0].IsUndefined() {
+		val = formatJSValue(args[0])
+	}
+	if err := n.SetInnerHTML(val); err != nil {
+		return nil, err
+	}
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) nodeGetChildren(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNodeSlice(ctx, n.Children())
+}
+
+func (r *Runtime) nodeGetChildNodes(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNodeSlice(ctx, n.ChildNodes())
+}
+
+func (r *Runtime) nodeGetFirstChild(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNode(ctx, n.FirstChild())
+}
+
+func (r *Runtime) nodeGetLastChild(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNode(ctx, n.LastChild())
+}
+
+func (r *Runtime) nodeGetParentNode(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNode(ctx, n.Parent())
+}
+
+func (r *Runtime) nodeGetNextSibling(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNode(ctx, n.NextSibling())
+}
+
+func (r *Runtime) nodeGetPrevSibling(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNode(ctx, n.PrevSibling())
+}
+
+func (r *Runtime) nodeGetTagName(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if n.Type() != document.ElementNode {
+		return ekuma.Undefined(), nil
+	}
+	return strings.ToUpper(n.Tag()), nil
+}
+
+func (r *Runtime) nodeGetNodeType(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	switch n.Type() {
+	case document.ElementNode:
+		return 1, nil
+	case document.TextNode:
+		return 3, nil
+	case document.CommentNode:
+		return 8, nil
+	case document.DocumentNode:
+		return 9, nil
+	case document.DocumentFragmentNode:
+		return 11, nil
+	default:
+		return 0, nil
+	}
+}
+
+// --- node tree & attribute methods ---
+
+func (r *Runtime) nodeAppendChild(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 1 {
+		return nil, errors.New("appendChild requires a child node")
+	}
+	child, ok := unwrapNode(args[0])
+	if !ok {
+		return nil, document.ErrInvalidNode
+	}
+	res, err := n.AppendChild(child)
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNode(ctx, res)
+}
+
+func (r *Runtime) nodeInsertBefore(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 1 {
+		return nil, errors.New("insertBefore requires a child node")
+	}
+	newChild, ok := unwrapNode(args[0])
+	if !ok {
+		return nil, document.ErrInvalidNode
+	}
+	var refChild *document.Node
+	if len(args) >= 2 && !args[1].IsNull() && !args[1].IsUndefined() {
+		refChild, ok = unwrapNode(args[1])
+		if !ok {
+			return nil, document.ErrInvalidNode
+		}
+	}
+	res, err := n.InsertBefore(newChild, refChild)
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNode(ctx, res)
+}
+
+func (r *Runtime) nodeReplaceChild(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 2 {
+		return nil, errors.New("replaceChild requires newChild and oldChild")
+	}
+	newChild, ok1 := unwrapNode(args[0])
+	oldChild, ok2 := unwrapNode(args[1])
+	if !ok1 || !ok2 {
+		return nil, document.ErrInvalidNode
+	}
+	res, err := n.ReplaceChild(newChild, oldChild)
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNode(ctx, res)
+}
+
+func (r *Runtime) nodeRemoveChild(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 1 {
+		return nil, errors.New("removeChild requires a child node")
+	}
+	child, ok := unwrapNode(args[0])
+	if !ok {
+		return nil, document.ErrInvalidNode
+	}
+	res, err := n.RemoveChild(child)
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNode(ctx, res)
+}
+
+func (r *Runtime) nodeRemove(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	n.Remove()
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) nodeGetAttribute(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 1 {
+		return nil, nil
+	}
+	val, ok := n.GetAttribute(formatJSValue(args[0]))
+	if !ok {
+		return nil, nil
+	}
+	return val, nil
+}
+
+func (r *Runtime) nodeSetAttribute(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 2 {
+		return nil, errors.New("setAttribute requires name and value")
+	}
+	n.SetAttribute(formatJSValue(args[0]), formatJSValue(args[1]))
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) nodeRemoveAttribute(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) >= 1 {
+		n.RemoveAttribute(formatJSValue(args[0]))
+	}
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) nodeHasAttribute(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 1 {
+		return false, nil
+	}
+	return n.HasAttribute(formatJSValue(args[0])), nil
+}
+
+func (r *Runtime) nodeQuerySelector(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 1 {
+		return nil, errors.New("querySelector requires a selector argument")
+	}
+	found, err := n.QuerySelector(formatJSValue(args[0]))
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNode(ctx, found)
+}
+
+func (r *Runtime) nodeQuerySelectorAll(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 1 {
+		return nil, errors.New("querySelectorAll requires a selector argument")
+	}
+	found, err := n.QuerySelectorAll(formatJSValue(args[0]))
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNodeSlice(ctx, found)
+}
+
+func (r *Runtime) nodeMatches(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 1 {
+		return nil, errors.New("matches requires a selector argument")
+	}
+	return n.Matches(formatJSValue(args[0]))
+}
+
+// --- event listener bindings ---
+
+func (r *Runtime) listenerIDFor(fn ekuma.Value, create bool) (uint64, bool) {
+	r.tableMu.Lock()
+	defer r.tableMu.Unlock()
+	for _, slot := range r.listeners {
+		if slot.fn.Equal(fn) {
+			return slot.id, true
+		}
+	}
+	if !create {
+		return 0, false
+	}
+	r.nextListenerID++
+	id := r.nextListenerID
+	r.listeners = append(r.listeners, listenerSlot{id: id, fn: fn})
+	return id, true
+}
+
+func parseListenerOptions(ctx context.Context, args []ekuma.Value, idx int) (loop.ListenerOptions, error) {
+	var opts loop.ListenerOptions
+	if idx >= len(args) || args[idx].IsNull() || args[idx].IsUndefined() {
+		return opts, nil
+	}
+	optVal := args[idx]
+	if optVal.Type() == ekuma.TypeBoolean {
+		opts.Capture = optVal.Bool()
+		return opts, nil
+	}
+	if optVal.Type() == ekuma.TypeObject {
+		capVal, err := optVal.Get(ctx, "capture")
+		if err != nil {
+			return opts, err
+		}
+		opts.Capture = capVal.Truthy()
+		onceVal, err := optVal.Get(ctx, "once")
+		if err != nil {
+			return opts, err
+		}
+		opts.Once = onceVal.Truthy()
+	}
+	return opts, nil
+}
+
+func (r *Runtime) nodeAddEventListener(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	if r.Disposed() {
+		return ekuma.Undefined(), nil
+	}
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 2 || args[1].Type() != ekuma.TypeFunction {
+		return ekuma.Undefined(), nil
+	}
+	evType := formatJSValue(args[0])
+	cb := args[1]
+	opts, err := parseListenerOptions(ctx, args, 2)
+	if err != nil {
+		return nil, err
+	}
+
+	lid, _ := r.listenerIDFor(cb, true)
+	nodeID := loop.NodeID(n.Key().Serial)
+	r.reg.AddEventListener(nodeID, evType, lid, func(ev *loop.Event) error {
+		if r.Disposed() {
+			return nil
+		}
+		callCtx, cancel := r.callbackContext()
+		defer cancel()
+
+		evObj, err := r.wrapEvent(callCtx, ev)
+		if err != nil {
+			r.handleVMError(callCtx, err)
+			return err
+		}
+		thisNode := r.nodeBySerial(ev.CurrentTarget)
+		if thisNode == nil {
+			thisNode = n
+		}
+		thisVal, err := r.wrapNode(callCtx, thisNode)
+		if err != nil {
+			r.handleVMError(callCtx, err)
+			return err
+		}
+		if _, err := cb.InvokeWithThis(callCtx, thisVal, evObj); err != nil {
+			r.handleVMError(callCtx, err)
+			if r.opts.OnDiagnostic != nil {
+				r.opts.OnDiagnostic(formatDiagnostic("", err))
+			}
+			return err
+		}
+		return nil
+	}, opts)
+
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) nodeRemoveEventListener(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+	if r.Disposed() {
+		return ekuma.Undefined(), nil
+	}
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) < 2 || args[1].Type() != ekuma.TypeFunction {
+		return ekuma.Undefined(), nil
+	}
+	evType := formatJSValue(args[0])
+	cb := args[1]
+	opts, err := parseListenerOptions(ctx, args, 2)
+	if err != nil {
+		return nil, err
+	}
+
+	lid, ok := r.listenerIDFor(cb, false)
+	if !ok {
+		return ekuma.Undefined(), nil
+	}
+	r.reg.RemoveEventListener(loop.NodeID(n.Key().Serial), evType, lid, opts.Capture)
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) wrapEvent(ctx context.Context, ev *loop.Event) (ekuma.Value, error) {
+	targetVal, err := r.wrapNode(ctx, r.nodeBySerial(ev.Target))
+	if err != nil {
+		return ekuma.Undefined(), err
+	}
+	currentVal, err := r.wrapNode(ctx, r.nodeBySerial(ev.CurrentTarget))
+	if err != nil {
+		return ekuma.Undefined(), err
+	}
+	evObj := r.vm.ValueOf(map[string]any{
+		"type":          ev.Type,
+		"bubbles":       ev.Bubbles,
+		"cancelable":    ev.Cancelable,
+		"eventPhase":    int(ev.Phase),
+		"target":        targetVal,
+		"currentTarget": currentVal,
+		"preventDefault": r.vm.FuncOf("preventDefault", func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+			ev.PreventDefault()
+			return ekuma.Undefined(), nil
+		}),
+		"stopPropagation": r.vm.FuncOf("stopPropagation", func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+			ev.StopPropagation()
+			return ekuma.Undefined(), nil
+		}),
+		"stopImmediatePropagation": r.vm.FuncOf("stopImmediatePropagation", func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+			ev.StopImmediatePropagation()
+			return ekuma.Undefined(), nil
+		}),
+	})
+
+	// Expose live defaultPrevented getter via Object.defineProperty.
+	objCtor, err := r.vm.Global().Get(ctx, "Object")
+	if err != nil {
+		return ekuma.Undefined(), err
+	}
+	defineProp, err := objCtor.Get(ctx, "defineProperty")
+	if err != nil {
+		return ekuma.Undefined(), err
+	}
+	_, err = defineProp.Invoke(ctx, evObj, "defaultPrevented", map[string]any{
+		"configurable": true,
+		"enumerable":   true,
+		"get": r.vm.FuncOf("get defaultPrevented", func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+			return ev.DefaultPrevented(), nil
+		}),
+	})
+	if err != nil {
+		return ekuma.Undefined(), err
+	}
+	return evObj, nil
+}

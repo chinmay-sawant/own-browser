@@ -145,6 +145,8 @@ func (r *reader) keyboard() {
 		r.command(home)
 	case ctrl && pressed(ebiten.KeyR) || pressed(ebiten.KeyF5):
 		r.command(reload)
+	case pressed(ebiten.KeyF12) || (ctrl && ebiten.IsKeyPressed(ebiten.KeyShift) && pressed(ebiten.KeyI)):
+		r.toggleDevTools()
 	case pressed(ebiten.KeyEscape):
 		r.history.Stop()
 		r.message = ""
@@ -261,6 +263,14 @@ func (r *reader) command(a action) {
 
 func (r *reader) click(x, y int) {
 	if y < barHeight {
+		if hitDevButton(x, y, r.width) {
+			r.toggleDevTools()
+			return
+		}
+		if i := bookmarkAt(x, y, r.width); i >= 0 {
+			r.submit(bookmarks[i].URL)
+			return
+		}
 		r.command(toolbarButton(x, y, r.width))
 		return
 	}

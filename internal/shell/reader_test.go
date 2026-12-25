@@ -20,7 +20,8 @@ import (
 
 func newReader(t *testing.T) *reader {
 	t.Helper()
-	r := &reader{ctx: t.Context(), width: 960, height: 640, focused: -1, results: make(chan result, 1)}
+	r := &reader{ctx: t.Context(), width: 960, height: 640, focused: -1, results: make(chan result, 1), assets: make(chan resource.Completion, 64)}
+	t.Cleanup(r.cancelAssets)
 	t.Cleanup(r.history.Stop)
 	return r
 }
@@ -338,5 +339,144 @@ func TestCoveredLink(t *testing.T) {
 	r.click(notes.Min.X+5, barHeight+14)
 	if r.history.Pending() {
 		t.Fatal("followed a link hidden beneath the fixed banner")
+	}
+}
+
+func TestBookmarkClicks(t *testing.T) {
+	const width = 960
+	rects := bookmarkRects(width)
+	if len(rects) != len(bookmarks) {
+		t.Fatalf("got %d bookmark rects at width %d, want %d", len(rects), width, len(bookmarks))
+	}
+	for i, rect := range rects {
+		cx, cy := rect.Min.X+rect.Dx()/2, rect.Min.Y+rect.Dy()/2
+		if got := bookmarkAt(cx, cy, width); got != i {
+			t.Fatalf("bookmarkAt(%d, %d, %d) = %d, want %d (%s)", cx, cy, width, got, i, bookmarks[i].Label)
+		}
+		if got := bookmarkAt(cx, bookmarkTop-1, width); got != -1 {
+			t.Fatalf("bookmarkAt above bar = %d, want -1", got)
+		}
+		if got := bookmarkAt(cx, bookmarkTop+bookmarkHeight, width); got != -1 {
+			t.Fatalf("bookmarkAt below bar = %d, want -1", got)
+		}
+		if got := bookmarkAt(cx, barHeight+10, width); got != -1 {
+			t.Fatalf("bookmarkAt in viewport = %d, want -1", got)
+		}
+	}
+	// Narrow window clips trailing bookmarks without overflowing.
+	narrow := bookmarkRects(420)
+	if len(narrow) == 0 || len(narrow) >= len(bookmarks) {
+		t.Fatalf("expected partial bookmark list at width 420, got %d of %d", len(narrow), len(bookmarks))
+	}
+	for _, rect := range narrow {
+		if rect.Max.X > 420-10 {
+			t.Fatalf("bookmark rect %v overflows narrow window", rect)
+		}
+	}
+
+	r := newReader(t)
+	var requested []string
+	r.client = fakeLoader(func(u *url.URL) (resource.Response, error) {
+		requested = append(requested, u.String())
+		return resource.Response{URL: u, Status: 200, Body: "<h1>" + u.Host + "</h1>"}, nil
+	})
+
+	// Click SQLite bookmark while address bar is actively being edited.
+	r.editAddress()
+	r.address.insert("https://draft.invalid/")
+	sqliteIdx := -1
+	demoIdx := -1
+	wikiPNGIdx := -1
+	anaIdx := -1
+	for i, b := range bookmarks {
+		switch b.Label {
+		case "SQLite":
+			sqliteIdx = i
+		case "Demo":
+			demoIdx = i
+		case "Wikipedia":
+			wikiPNGIdx = i
+		case "Ana de Armas":
+			anaIdx = i
+		}
+	}
+	if sqliteIdx < 0 || demoIdx < 0 || wikiPNGIdx < 0 || anaIdx < 0 {
+		t.Fatalf("missing expected bookmarks: sqlite=%d demo=%d wiki=%d ana=%d", sqliteIdx, demoIdx, wikiPNGIdx, anaIdx)
+	}
+	if bookmarks[wikiPNGIdx].URL != "https://en.wikipedia.org/wiki/Portable_Network_Graphics" {
+		t.Fatalf("unexpected Wikipedia URL: %q", bookmarks[wikiPNGIdx].URL)
+	}
+	if bookmarks[anaIdx].URL != "https://en.wikipedia.org/wiki/Ana_de_Armas" {
+		t.Fatalf("unexpected Ana de Armas URL: %q", bookmarks[anaIdx].URL)
+	}
+
+	sr := rects[sqliteIdx]
+	r.click(sr.Min.X+sr.Dx()/2, sr.Min.Y+sr.Dy()/2)
+	if r.address.active {
+		t.Fatal("clicking bookmark did not blur active address bar")
+	}
+	deliver(t, r)
+	if len(requested) != 1 || requested[0] != "https://sqlite.org/" {
+		t.Fatalf("requested = %v, want [https://sqlite.org/]", requested)
+	}
+	if e, ok := r.history.Current(); !ok || e.URL.String() != "https://sqlite.org/" || e.Embedded {
+		t.Fatalf("unexpected current entry after SQLite bookmark: %+v", e)
+	}
+
+	// Click Ana de Armas Wikipedia bookmark.
+	ar := rects[anaIdx]
+	r.click(ar.Min.X+ar.Dx()/2, ar.Min.Y+ar.Dy()/2)
+	deliver(t, r)
+	if len(requested) != 2 || requested[1] != "https://en.wikipedia.org/wiki/Ana_de_Armas" {
+		t.Fatalf("requested = %v, want Ana de Armas URL", requested)
+	}
+
+	// Click Demo bookmark to open the embedded a.test site.
+	dr := rects[demoIdx]
+	r.click(dr.Min.X+dr.Dx()/2, dr.Min.Y+dr.Dy()/2)
+	deliver(t, r)
+	if len(requested) != 2 {
+		t.Fatalf("Demo bookmark should use embedded loader, got remote requests %v", requested)
+	}
+	if e, ok := r.history.Current(); !ok || !e.Embedded || e.URL.Host != "a.test" {
+		t.Fatalf("unexpected current entry after Demo bookmark: %+v", e)
+	}
+
+	// Clicking the Dev button toggles developer options without navigating.
+	devRect := devButtonRect(width)
+	if r.devTools {
+		t.Fatal("expected devTools off by default in unit reader")
+	}
+	r.click(devRect.Min.X+devRect.Dx()/2, devRect.Min.Y+devRect.Dy()/2)
+	if !r.devTools {
+		t.Fatal("clicking Dev button did not enable devTools")
+	}
+	if r.history.Pending() {
+		t.Fatal("clicking Dev button triggered navigation")
+	}
+	g := &game{reader: r}
+	g.dev.sample(time.Now())
+	lines := g.devToolsLines()
+	if len(lines) < 4 || !strings.Contains(lines[1], "Mem  Heap") || !strings.Contains(lines[2], "Perf Redraw") {
+		t.Fatalf("unexpected devToolsLines: %v", lines)
+	}
+	r.click(devRect.Min.X+devRect.Dx()/2, devRect.Min.Y+devRect.Dy()/2)
+	if r.devTools {
+		t.Fatal("second click on Dev button did not disable devTools")
+	}
+
+	// Clicking below the bookmark bar (in status row or viewport) must not trigger a bookmark.
+	before, _ := r.history.Current()
+	r.click(sr.Min.X+sr.Dx()/2, bookmarkTop+bookmarkHeight+2)
+	if r.history.Pending() {
+		t.Fatal("click below bookmark bar triggered navigation")
+	}
+	r.click(sr.Min.X+sr.Dx()/2, barHeight+20)
+	if r.history.Pending() {
+		t.Fatal("click in viewport below bookmark bar triggered bookmark")
+	}
+	after, _ := r.history.Current()
+	if after.URL.String() != before.URL.String() {
+		t.Fatalf("current URL changed from %s to %s", before.URL, after.URL)
 	}
 }

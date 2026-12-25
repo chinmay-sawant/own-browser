@@ -21,6 +21,56 @@ var (
 	warning   = color.RGBA{167, 54, 32, 255}
 )
 
+type bookmark struct {
+	Label string
+	URL   string
+}
+
+var bookmarks = []bookmark{
+	{Label: "Demo", URL: "https://a.test/start"},
+	{Label: "SQLite", URL: "https://sqlite.org/"},
+	{Label: "Go Docs", URL: "https://go.dev/doc/effective_go"},
+	{Label: "Wikipedia", URL: "https://en.wikipedia.org/wiki/Portable_Network_Graphics"},
+	{Label: "Ana de Armas", URL: "https://en.wikipedia.org/wiki/Ana_de_Armas"},
+	{Label: "HN", URL: "https://news.ycombinator.com/"},
+	{Label: "NPR", URL: "https://text.npr.org/"},
+	{Label: "Example", URL: "https://example.com/"},
+}
+
+const (
+	bookmarkTop    = 50
+	bookmarkHeight = 24
+	statusTop      = 78
+)
+
+func bookmarkRects(width int) []image.Rectangle {
+	rects := make([]image.Rectangle, 0, len(bookmarks))
+	x := 16
+	limit := devButtonRect(width).Min.X - 8
+	for _, b := range bookmarks {
+		pw := max(40, len(b.Label)*7+24)
+		if x+pw > limit {
+			break
+		}
+		rects = append(rects, image.Rect(x, bookmarkTop, x+pw, bookmarkTop+bookmarkHeight))
+		x += pw + 8
+	}
+	return rects
+}
+
+func bookmarkAt(x, y, width int) int {
+	if y < bookmarkTop || y >= bookmarkTop+bookmarkHeight {
+		return -1
+	}
+	pt := image.Pt(x, y)
+	for i, rect := range bookmarkRects(width) {
+		if pt.In(rect) {
+			return i
+		}
+	}
+	return -1
+}
+
 func pill(dst *ebiten.Image, x, y, w, h float32, c color.Color) {
 	r := h / 2
 	vector.FillCircle(dst, x+r, y+r, r, c, true)
@@ -85,6 +135,32 @@ func (g *game) toolbar(dst *ebiten.Image) {
 	vector.FillCircle(dst, float32(w-29), 26, 14, accent, true)
 	arrow(dst, float32(w-29), 26, 1, color.White)
 
+	hoverBookmark := bookmarkAt(mx, my, w)
+	hoverDev := hitDevButton(mx, my, w)
+	bmFace := &text.GoTextFace{Source: g.font, Size: 12}
+	for i, rect := range bookmarkRects(w) {
+		edgeColor, fillColor, textColor := border, color.Color(color.White), ink
+		if i == hoverBookmark {
+			edgeColor, fillColor, textColor = accent, highlight, accent
+		}
+		pill(dst, float32(rect.Min.X), float32(rect.Min.Y), float32(rect.Dx()), float32(rect.Dy()), edgeColor)
+		pill(dst, float32(rect.Min.X+1), float32(rect.Min.Y+1), float32(rect.Dx()-2), float32(rect.Dy()-2), fillColor)
+		tw, _ := text.Measure(bookmarks[i].Label, bmFace, 0)
+		tx := rect.Min.X + (rect.Dx()-int(tw))/2
+		g.label(dst, bookmarks[i].Label, tx, rect.Min.Y+5, 12, textColor)
+	}
+	devRect := devButtonRect(w)
+	devEdge, devFill, devText := color.Color(border), color.Color(color.White), color.Color(ink)
+	if g.devTools {
+		devEdge, devFill, devText = accent, accent, color.White
+	} else if hoverDev {
+		devEdge, devFill, devText = accent, highlight, accent
+	}
+	pill(dst, float32(devRect.Min.X), float32(devRect.Min.Y), float32(devRect.Dx()), float32(devRect.Dy()), devEdge)
+	pill(dst, float32(devRect.Min.X+1), float32(devRect.Min.Y+1), float32(devRect.Dx()-2), float32(devRect.Dy()-2), devFill)
+	tw, _ := text.Measure("Dev", bmFace, 0)
+	g.label(dst, "Dev", devRect.Min.X+(devRect.Dx()-int(tw))/2, devRect.Min.Y+5, 12, devText)
+
 	e, ok := g.history.Current()
 	status := ""
 	if ok {
@@ -100,13 +176,19 @@ func (g *game) toolbar(dst *ebiten.Image) {
 	}
 	// The committed origin stays visible while a different URL is being edited.
 	left := min(w/2, 330)
-	g.label(dst.SubImage(image.Rect(0, 48, left, barHeight)).(*ebiten.Image), status, 20, 51, 13, accent)
+	g.label(dst.SubImage(image.Rect(0, statusTop, left, barHeight)).(*ebiten.Image), status, 20, statusTop+3, 13, accent)
 	info, c := e.Title, muted
 	if g.message != "" {
 		info, c = g.message, warning
 	}
 	if i := g.linkAt(image.Pt(mx, my-barHeight)); i >= 0 && g.message == "" {
 		info = g.links[i].href
+	}
+	if hoverBookmark >= 0 && g.message == "" {
+		info = bookmarks[hoverBookmark].URL
+	}
+	if hoverDev && g.message == "" {
+		info = "Developer Stats    F12"
 	}
 	switch hover {
 	case home:
@@ -121,7 +203,7 @@ func (g *game) toolbar(dst *ebiten.Image) {
 			info = "Stop    Esc"
 		}
 	}
-	g.label(dst.SubImage(image.Rect(left, 48, w-8, barHeight)).(*ebiten.Image), info, left+8, 51, 13, c)
+	g.label(dst.SubImage(image.Rect(left, statusTop, w-8, barHeight)).(*ebiten.Image), info, left+8, statusTop+3, 13, c)
 }
 
 func (g *game) drawAddress(dst *ebiten.Image) {

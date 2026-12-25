@@ -1,6 +1,6 @@
 module github.com/chinmay-sawant/own-browser
 
-go 1.26.12
+go 1.27.5
 
 require (
 	github.com/chinmay-sawant/ownframe v0.0.17
@@ -29,6 +29,7 @@ require (
 	github.com/go-fonts/latin-modern v0.3.3 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 // indirect
+	github.com/hajimehoshi/ekuma v0.6.1 // indirect
 	github.com/jfreymuth/pulse v0.1.3 // indirect
 	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef // indirect
 	github.com/srwiley/scanx v0.0.0-20190309010443-e94503791388 // indirect

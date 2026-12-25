@@ -14,7 +14,13 @@ func New(ctx context.Context, source string) (*ownframe.Page, error) {
 
 // NewSize lays out an independent candidate before the shell commits navigation.
 func NewSize(ctx context.Context, source string, width, height int) (*ownframe.Page, error) {
-	page, err := ownframe.New(ownframe.Config{
+	return NewSizeWithOptions(ctx, source, width, height)
+}
+
+// NewSizeWithOptions lays out an independent candidate with optional OwnFrame
+// configuration such as ownframe.WithPerf(true) for developer diagnostics.
+func NewSizeWithOptions(ctx context.Context, source string, width, height int, opts ...ownframe.Option) (*ownframe.Page, error) {
+	page, err := ownframe.NewWithOptions(ownframe.Config{
 		Title:       "Own Browser",
 		HTML:        source,
 		StaticHTML:  true,
@@ -23,7 +29,7 @@ func NewSize(ctx context.Context, source string, width, height int) (*ownframe.P
 		RetainState: true,
 		// Blinkless uses the light branch of light-dark(). Match default text to it.
 		Theme: "html {color-scheme: only light !important; min-height: 100vh}",
-	})
+	}, opts...)
 	if err != nil {
 		return nil, err
 	}
