@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"runtime/debug"
 	"time"
 
+	"github.com/chinmay-sawant/own-browser/internal/bench"
 	"github.com/chinmay-sawant/own-browser/internal/shell"
 )
 
@@ -57,9 +59,40 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8145", "debug server listen address when -dev and -perf are set")
 	fps := flag.Int("fps", 0, "desktop present cap: 60/120/144/240, -1/0 uncapped (default)")
 	windowControl := flag.Bool("window-control", true, "draw custom minimize, maximize, and close controls in the titlebar")
+	benchmark := flag.String("benchmark", "", "run a release benchmark scenario: resource-load, click-to-present, tab-lifecycle")
+	fixture := flag.String("fixture", "", "HTML fixture path for -benchmark")
+	cacheState := flag.String("cache", "", "cache state for -benchmark: cold or warm")
+	viewport := flag.String("viewport", "960x640", "viewport WxH for -benchmark")
+	samples := flag.Int("samples", 0, "sample count for -benchmark (0 uses scenario default)")
+	resultsPath := flag.String("results", "", "JSON output path for -benchmark (stdout if empty)")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	if *benchmark != "" {
+		res, err := bench.Run(ctx, bench.Config{
+			Scenario:    *benchmark,
+			FixturePath: *fixture,
+			CacheState:  *cacheState,
+			Viewport:    *viewport,
+			Samples:     *samples,
+			ResultsPath: *resultsPath,
+		})
+		stop()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "own-browser benchmark:", err)
+			os.Exit(1)
+		}
+		if *resultsPath == "" {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(res); err != nil {
+				fmt.Fprintln(os.Stderr, "own-browser benchmark:", err)
+				os.Exit(1)
+			}
+		}
+		return
+	}
+
 	opts := shell.RunOptions{
 		DevTools:      *dev,
 		Perf:          *perf,

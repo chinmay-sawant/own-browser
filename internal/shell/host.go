@@ -55,7 +55,7 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 		RetainState: true,
 		DevTools:    opts.DevTools,
 		Perf:        opts.Perf,
-		Theme:       "html {color-scheme: only light !important; min-height: 100vh}",
+		Theme:       render.DefaultTheme,
 	}, ownframe.WithPerf(opts.Perf))
 	if err != nil {
 		return err
@@ -597,6 +597,7 @@ flush:
 	} else if needRedraw {
 		if err := h.page.Redraw(ctx); err != nil {
 			h.message = err.Error()
+			h.renderComposed(ctx)
 		}
 	}
 }
@@ -620,8 +621,28 @@ func (h *browserHost) renderComposed(ctx context.Context) {
 		h.message = "page exceeds renderer source limit"
 		full = h.composeHTML(h.bodyHTML, "")
 	}
-	if err := h.page.Load(ctx, full, ownframe.LoadOptions{StaticHTML: true, ReplaceCurrent: true}); err != nil {
-		h.message = err.Error()
+	err := h.page.Load(ctx, full, ownframe.LoadOptions{StaticHTML: true, ReplaceCurrent: true})
+	if err != nil || h.page.Probe().Display() == nil {
+		// Either Load failed (e.g. software bitmap exceeded 64MP canvas limit)
+		// or the page fell back to PathBitmap, which could later fail OwnFrame's
+		// resize/DevTools Redraw if the page exceeds 64MP. Retry with strict
+		// replay-safe overrides so the page stays on the vector display-list path.
+		strict := h.composeHTML(h.bodyHTML, h.pageCSS+"\n"+strictReplayContentCSS)
+		if len(strict) > ownframe.MaxSourceSize {
+			strict = h.composeHTML(h.bodyHTML, strictReplayContentCSS)
+		}
+		if retryErr := h.page.Load(ctx, strict, ownframe.LoadOptions{StaticHTML: true, ReplaceCurrent: true}); retryErr == nil {
+			return
+		} else if err == nil {
+			err = retryErr
+		}
+		if err != nil {
+			h.message = err.Error()
+			plain := h.composeHTML(h.bodyHTML, strictReplayContentCSS)
+			if len(plain) <= ownframe.MaxSourceSize {
+				_ = h.page.Load(ctx, plain, ownframe.LoadOptions{StaticHTML: true, ReplaceCurrent: true})
+			}
+		}
 	}
 }
 
@@ -872,4 +893,26 @@ html, body { margin: 0; padding: 0; background: #ffffff; }
 #ob-chrome .ob-status { margin-left: auto !important; color: #5a7081 !important; font-size: 11px !important; white-space: nowrap !important; }
 #ob-chrome .ob-msg { margin-left: auto !important; color: #a73620 !important; font-size: 11px !important; white-space: nowrap !important; }
 #ob-content { padding-top: 82px; }
+#ob-content, #ob-content *, #ob-content *::before, #ob-content *::after {
+  background-attachment: scroll !important;
+  mask: none !important;
+  mask-image: none !important;
+  -webkit-mask: none !important;
+  -webkit-mask-image: none !important;
+}
+`
+
+const strictReplayContentCSS = `
+#ob-content, #ob-content *, #ob-content *::before, #ob-content *::after {
+  background-attachment: scroll !important;
+  mask: none !important;
+  mask-image: none !important;
+  -webkit-mask: none !important;
+  -webkit-mask-image: none !important;
+  filter: none !important;
+  mix-blend-mode: normal !important;
+  clip-path: none !important;
+  isolation: auto !important;
+  transform: none !important;
+}
 `

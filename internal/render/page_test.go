@@ -172,3 +172,60 @@ func TestReaderColorScheme(t *testing.T) {
 	}
 	t.Fatal("missing paragraph")
 }
+
+func TestWikipediaReplayableNoBitmapFallback(t *testing.T) {
+	// Reproduces both exact Wikipedia conditions that previously forced OwnFrame
+	// onto its software bitmap fallback and crashed with:
+	//   ownframe: bitmap: canvas exceeds 67108864 pixels
+	// 1. Portable_Network_Graphics infobox checkerboard: background-attachment: fixed
+	// 2. Vector 2022 header icons: mask-image: url("data:image/svg+xml,...") with z-index: 3
+	// Combined with a >64MP document height (1280 * 60000 = 76,800,000 > 67,108,864).
+	doc := `<!doctype html><html><head><style>
+.vector-icon {
+  position: relative;
+  z-index: 3;
+  width: 18px;
+  height: 18px;
+  background-color: #202122;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Ccircle cx='10' cy='10' r='8'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Ccircle cx='10' cy='10' r='8'/%3E%3C/svg%3E");
+}
+.tall-article { height: 60000px; }
+</style></head><body>
+<span class="vector-icon"></span>
+<div style="background-color: #fff;
+background-image: linear-gradient(45deg, #eee 25%, transparent 25%, transparent 75%, #eee 75%, #eee);
+background-size: 20px 20px;
+background-attachment: fixed;
+width: 280px; height: 210px;">PNG checkerboard</div>
+<div class="tall-article"><p>Portable Network Graphics</p></div>
+</body></html>`
+
+	page, err := NewSize(t.Context(), doc, 1280, 720)
+	if err != nil {
+		t.Fatalf("NewSize failed (expected vector display list, not bitmap limit error): %v", err)
+	}
+	if page.Probe().Display() == nil {
+		t.Fatal("expected non-nil vector Display(), got nil (fell back to bitmap)")
+	}
+	if page.Probe().Image() != nil {
+		t.Fatal("expected nil fallback Image() on vector display-list path")
+	}
+}
+
+func TestStrictReplayFallbackOnTallDropShadow(t *testing.T) {
+	// A >64MP page with an unreplayable drop-shadow filter would fail bitmap.Paint
+	// with "bitmap: canvas exceeds 67108864 pixels". NewSizeWithOptions must recover
+	// via StrictReplayTheme onto the vector display-list path.
+	doc := `<!doctype html><html><head><style>
+.shadow { filter: drop-shadow(2px 2px 4px black); width: 200px; height: 60000px; background: #eee; }
+</style></head><body><div class="shadow">Tall content</div></body></html>`
+
+	page, err := NewSize(t.Context(), doc, 1280, 720)
+	if err != nil {
+		t.Fatalf("NewSize failed to recover from oversized bitmap fallback: %v", err)
+	}
+	if page.Probe().Display() == nil {
+		t.Fatal("expected non-nil vector Display() after strict replay fallback")
+	}
+}

@@ -144,7 +144,10 @@ func stripActive(parent *html.Node, entry *navigation.Entry) {
 				kept := n.Attr[:0]
 				for _, a := range n.Attr {
 					switch a.Key {
-					case "id", "class", "style", "alt", "width", "height":
+					case "id", "class", "alt", "width", "height":
+						kept = append(kept, a)
+					case "style":
+						a.Val = sanitizeInlineStyle(a.Val)
 						kept = append(kept, a)
 					case "src":
 						if base == nil {
@@ -177,6 +180,8 @@ func stripActive(parent *html.Node, entry *navigation.Entry) {
 					if err != nil || (ref.IsAbs() && ref.Scheme != "http" && ref.Scheme != "https") {
 						continue
 					}
+				case "style":
+					a.Val = sanitizeInlineStyle(a.Val)
 				case "src", "srcset", "srcdoc", "action", "formaction", "download", "ping":
 					continue
 				}
@@ -187,4 +192,78 @@ func stripActive(parent *html.Node, entry *navigation.Entry) {
 		}
 		n = next
 	}
+}
+
+// sanitizeInlineStyle neutralizes inline declarations (even with !important)
+// that force OwnFrame out of its vector display-list path into the 64MP software
+// bitmap fallback, while preserving all other inline styles.
+func sanitizeInlineStyle(raw string) string {
+	lower := strings.ToLower(raw)
+	if !strings.Contains(lower, "background-attachment") && !strings.Contains(lower, "mask") {
+		return raw
+	}
+	var out strings.Builder
+	out.Grow(len(raw))
+	start := 0
+	depth := 0
+	var quote byte
+	flushDecl := func(decl string) {
+		trimmed := strings.TrimSpace(decl)
+		if trimmed == "" {
+			return
+		}
+		colon := strings.IndexByte(trimmed, ':')
+		if colon < 0 {
+			if out.Len() > 0 {
+				out.WriteString("; ")
+			}
+			out.WriteString(trimmed)
+			return
+		}
+		prop := strings.ToLower(strings.TrimSpace(trimmed[:colon]))
+		switch prop {
+		case "mask", "mask-image", "-webkit-mask", "-webkit-mask-image":
+			return
+		case "background-attachment":
+			if out.Len() > 0 {
+				out.WriteString("; ")
+			}
+			out.WriteString("background-attachment: scroll")
+			return
+		}
+		if out.Len() > 0 {
+			out.WriteString("; ")
+		}
+		out.WriteString(trimmed)
+	}
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if quote != 0 {
+			if ch == '\\' && i+1 < len(raw) {
+				i++
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'':
+			quote = ch
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ';':
+			if depth == 0 {
+				flushDecl(raw[start:i])
+				start = i + 1
+			}
+		}
+	}
+	flushDecl(raw[start:])
+	return out.String()
 }
