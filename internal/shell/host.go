@@ -149,7 +149,7 @@ func (h *browserHost) cancelAssets() {
 
 func (h *browserHost) isDraggable(x, y int) bool {
 	// Top strip of the custom header bar outside interactive controls.
-	return y >= 0 && y < 10 && x >= 0
+	return y >= 0 && y < 4 && x >= 0
 }
 
 func (h *browserHost) submit(raw string) {
@@ -659,6 +659,33 @@ func (h *browserHost) composeHTML(bodyHTML, pageCSS string) string {
 	b.WriteString(browserChromeCSS)
 	b.WriteString(`</style></head><body><header id="ob-chrome">`)
 
+	b.WriteString(`<div id="ob-tabs"><div id="ob-tab-list">`)
+	for _, tab := range h.tabs {
+		idStr := strconv.FormatUint(tab.ID, 10)
+		fullTitle := sanitizeTabTitle(tab.Title(), 0)
+		shortTitle := sanitizeTabTitle(tab.Title(), maxTabTitleRunes)
+		tabClass := "ob-tab"
+		if tab == h.Tab {
+			tabClass += " ob-tab-active"
+		}
+		b.WriteString(`<div class="`)
+		b.WriteString(tabClass)
+		b.WriteString(`"><button id="ob-tab-`)
+		b.WriteString(idStr)
+		b.WriteString(`" class="ob-tab-select" data-action="tab-select:`)
+		b.WriteString(idStr)
+		b.WriteString(`" type="button" title="`)
+		b.WriteString(html.EscapeString(fullTitle))
+		b.WriteString(`"><span class="ob-tab-title">`)
+		b.WriteString(html.EscapeString(shortTitle))
+		b.WriteString(`</span></button><button id="ob-tab-close-`)
+		b.WriteString(idStr)
+		b.WriteString(`" class="ob-tab-close" data-action="tab-close:`)
+		b.WriteString(idStr)
+		b.WriteString(`" type="button" title="Close tab" aria-label="Close tab">&#215;</button></div>`)
+	}
+	b.WriteString(`</div><button id="ob-tab-new" class="ob-tab-new" data-action="tab-new" type="button" title="New tab (Ctrl+T)" aria-label="New tab">+</button></div>`)
+
 	backClass := "ob-icon-btn"
 	if !h.history.CanBack() {
 		backClass += " ob-off"
@@ -824,22 +851,75 @@ const (
 )
 
 const browserChromeCSS = `
-html { scroll-padding-top: 78px !important; scrollbar-width: auto !important; scrollbar-color: #8ea3b2 #edf2f6 !important; }
+html { scroll-padding-top: 82px !important; scrollbar-width: auto !important; scrollbar-color: #8ea3b2 #edf2f6 !important; }
 html, body { margin: 0; padding: 0; background: #ffffff; }
 #ob-chrome, #ob-chrome * { box-sizing: border-box !important; font-family: sans-serif !important; }
 #ob-chrome {
   position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; z-index: 999999 !important;
+  height: 82px !important; overflow: hidden !important;
   background: #edf2f6 !important; border-bottom: 1px solid #c6d3dc !important;
-  color: #1f3343 !important; padding: 8px 10px 6px 10px !important; margin: 0 !important;
+  color: #1f3343 !important; padding: 3px 8px 3px 8px !important; margin: 0 !important;
 }
+#ob-tabs {
+  display: flex !important; align-items: center !important; flex-wrap: nowrap !important;
+  gap: 4px !important; overflow: hidden !important; height: 24px !important;
+  margin: 0 0 3px 0 !important; padding: 0 !important;
+}
+#ob-tab-list {
+  display: flex !important; align-items: center !important; flex-wrap: nowrap !important;
+  flex: 0 1 auto !important; min-width: 0 !important; gap: 4px !important;
+  overflow: hidden !important; height: 24px !important; margin: 0 !important; padding: 0 !important;
+}
+#ob-chrome .ob-tab {
+  display: inline-flex !important; align-items: center !important; flex: 0 1 180px !important;
+  min-width: 44px !important; max-width: 180px !important; height: 22px !important;
+  padding: 0 2px 0 0 !important; margin: 0 !important; overflow: hidden !important;
+  border: 1px solid #c6d3dc !important; border-radius: 6px !important;
+  background: #dce7ef !important; color: #365063 !important;
+}
+#ob-chrome .ob-tab:hover { background: #cfe4f0 !important; border-color: #9ab0bf !important; }
+#ob-chrome .ob-tab.ob-tab-active {
+  background: #ffffff !important; border-color: #155c73 !important; color: #1f3343 !important;
+  font-weight: 600 !important;
+}
+#ob-chrome .ob-tab-select {
+  flex: 1 1 auto !important; min-width: 0 !important; display: inline-flex !important;
+  align-items: center !important; height: 20px !important; padding: 0 4px 0 7px !important;
+  margin: 0 !important; border: none !important; background: transparent !important;
+  color: inherit !important; font-size: 11px !important; line-height: 20px !important;
+  text-align: left !important; cursor: pointer !important; overflow: hidden !important;
+  white-space: nowrap !important; text-overflow: ellipsis !important;
+}
+#ob-chrome .ob-tab-title {
+  display: block !important; min-width: 0 !important; overflow: hidden !important;
+  white-space: nowrap !important; text-overflow: ellipsis !important;
+}
+#ob-chrome .ob-tab-close {
+  flex: 0 0 auto !important; display: inline-flex !important; align-items: center !important;
+  justify-content: center !important; width: 16px !important; height: 16px !important;
+  padding: 0 !important; margin: 0 1px 0 0 !important; border: none !important;
+  border-radius: 4px !important; background: transparent !important; color: #5a7081 !important;
+  font-size: 12px !important; line-height: 16px !important; cursor: pointer !important;
+}
+#ob-chrome .ob-tab-close:hover { background: #cfe4f0 !important; color: #a73620 !important; }
+#ob-chrome .ob-tab-new {
+  flex: 0 0 auto !important; display: inline-flex !important; align-items: center !important;
+  justify-content: center !important; width: 22px !important; height: 22px !important;
+  padding: 0 !important; margin: 0 !important; border: 1px solid #c6d3dc !important;
+  border-radius: 6px !important; background: #ffffff !important; color: #155c73 !important;
+  font-size: 14px !important; line-height: 20px !important; cursor: pointer !important;
+}
+#ob-chrome .ob-tab-new:hover { background: #cfe4f0 !important; border-color: #155c73 !important; }
 #ob-nav {
-  display: flex !important; align-items: center !important; gap: 6px !important;
-  margin: 0 0 6px 0 !important; padding: 0 !important; height: 32px !important;
+  display: flex !important; align-items: center !important; flex-wrap: nowrap !important;
+  gap: 5px !important; overflow: hidden !important;
+  margin: 0 0 3px 0 !important; padding: 0 !important; height: 26px !important;
 }
 #ob-chrome .ob-icon-btn {
+  flex: 0 0 auto !important;
   display: inline-flex !important; align-items: center !important; justify-content: center !important;
-  width: 30px !important; height: 30px !important; padding: 0 !important; margin: 0 !important;
-  border: 1px solid transparent !important; border-radius: 6px !important;
+  width: 24px !important; height: 24px !important; padding: 0 !important; margin: 0 !important;
+  border: 1px solid transparent !important; border-radius: 5px !important;
   background: transparent !important; color: #1f3343 !important; cursor: pointer !important;
 }
 #ob-chrome .ob-icon-btn:hover { background: #dce7ef !important; border-color: #c6d3dc !important; }
@@ -847,32 +927,37 @@ html, body { margin: 0; padding: 0; background: #ffffff; }
 #ob-chrome .ob-icon-btn.ob-active { background: #155c73 !important; color: #ffffff !important; border-color: #155c73 !important; }
 #ob-chrome .ob-icon-btn.ob-stop { color: #a73620 !important; }
 #ob-addr-wrap {
-  flex: 1 !important; display: flex !important; align-items: center !important;
-  height: 30px !important; background: #ffffff !important;
-  border: 1px solid #c6d3dc !important; border-radius: 15px !important;
-  padding: 0 4px 0 10px !important; gap: 6px !important;
+  flex: 1 1 auto !important; min-width: 80px !important; overflow: hidden !important;
+  display: flex !important; align-items: center !important;
+  height: 24px !important; background: #ffffff !important;
+  border: 1px solid #c6d3dc !important; border-radius: 12px !important;
+  padding: 0 3px 0 8px !important; gap: 5px !important;
 }
 #ob-chrome .ob-scheme {
+  flex: 0 0 auto !important;
   display: inline-flex !important; align-items: center !important; color: #155c73 !important;
 }
 #ob-address {
-  flex: 1 !important; height: 24px !important; padding: 0 4px !important; margin: 0 !important;
+  flex: 1 1 auto !important; min-width: 0 !important; height: 20px !important; padding: 0 4px !important; margin: 0 !important;
   border: none !important; outline: none !important; background: transparent !important;
-  color: #1f3343 !important; font-size: 13px !important; line-height: 24px !important;
+  color: #1f3343 !important; font-size: 12px !important; line-height: 20px !important;
 }
 #ob-chrome .ob-go-btn {
+  flex: 0 0 auto !important;
   display: inline-flex !important; align-items: center !important; justify-content: center !important;
-  width: 24px !important; height: 24px !important; padding: 0 !important; margin: 0 !important;
-  border: none !important; border-radius: 12px !important;
+  width: 20px !important; height: 20px !important; padding: 0 !important; margin: 0 !important;
+  border: none !important; border-radius: 10px !important;
   background: #155c73 !important; color: #ffffff !important; cursor: pointer !important;
 }
 #ob-win-controls {
+  flex: 0 0 auto !important;
   display: inline-flex !important; align-items: center !important; gap: 2px !important;
-  margin-left: 6px !important; padding-left: 6px !important; border-left: 1px solid #c6d3dc !important;
+  margin-left: 4px !important; padding-left: 4px !important; border-left: 1px solid #c6d3dc !important;
 }
 #ob-chrome .ob-win-btn {
+  flex: 0 0 auto !important;
   display: inline-flex !important; align-items: center !important; justify-content: center !important;
-  width: 30px !important; height: 28px !important; padding: 0 !important; margin: 0 !important;
+  width: 26px !important; height: 22px !important; padding: 0 !important; margin: 0 !important;
   border: none !important; border-radius: 5px !important;
   background: transparent !important; color: #1f3343 !important; cursor: pointer !important;
 }
@@ -880,18 +965,25 @@ html, body { margin: 0; padding: 0; background: #ffffff; }
 #ob-chrome .ob-win-btn.ob-win-close:hover { background: #e81123 !important; color: #ffffff !important; }
 #ob-bookmarks {
   display: flex !important; align-items: center !important; flex-wrap: nowrap !important;
-  gap: 6px !important; overflow: hidden !important; height: 24px !important;
+  gap: 5px !important; overflow: hidden !important; height: 19px !important;
 }
 #ob-chrome .ob-bm {
+  flex: 0 0 auto !important;
   display: inline-flex !important; align-items: center !important; justify-content: center !important;
-  gap: 4px !important; height: 22px !important; padding: 0 9px !important; margin: 0 !important;
-  border: 1px solid #c6d3dc !important; border-radius: 11px !important;
-  background: #ffffff !important; color: #1f3343 !important; font-size: 11px !important;
-  line-height: 22px !important; cursor: pointer !important; white-space: nowrap !important;
+  gap: 4px !important; height: 18px !important; padding: 0 7px !important; margin: 0 !important;
+  border: 1px solid #c6d3dc !important; border-radius: 9px !important;
+  background: #ffffff !important; color: #1f3343 !important; font-size: 10px !important;
+  line-height: 18px !important; cursor: pointer !important; white-space: nowrap !important;
 }
 #ob-chrome .ob-bm:hover { background: #cfe4f0 !important; border-color: #155c73 !important; color: #155c73 !important; }
-#ob-chrome .ob-status { margin-left: auto !important; color: #5a7081 !important; font-size: 11px !important; white-space: nowrap !important; }
-#ob-chrome .ob-msg { margin-left: auto !important; color: #a73620 !important; font-size: 11px !important; white-space: nowrap !important; }
+#ob-chrome .ob-status {
+  flex: 0 1 auto !important; min-width: 0 !important; overflow: hidden !important; text-overflow: ellipsis !important;
+  margin-left: auto !important; color: #5a7081 !important; font-size: 10px !important; white-space: nowrap !important;
+}
+#ob-chrome .ob-msg {
+  flex: 0 1 auto !important; min-width: 0 !important; overflow: hidden !important; text-overflow: ellipsis !important;
+  margin-left: auto !important; color: #a73620 !important; font-size: 10px !important; white-space: nowrap !important;
+}
 #ob-content { padding-top: 82px; }
 #ob-content, #ob-content *, #ob-content *::before, #ob-content *::after {
   background-attachment: scroll !important;

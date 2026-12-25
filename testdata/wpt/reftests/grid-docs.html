@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Grid Docs Reftest</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #1e293b;
+    font-family: sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .docs-shell {
+    display: grid;
+    grid-template-columns: 220px 1fr;
+    min-height: 600px;
+  }
+  .sidebar {
+    background: #f1f5f9;
+    border-right: 1px solid #cbd5e1;
+    padding: 20px 16px;
+  }
+  .sidebar h2 {
+    margin: 0 0 12px 0;
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #475569;
+  }
+  .sidebar ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .sidebar li {
+    margin: 0 0 6px 0;
+  }
+  .sidebar a {
+    display: block;
+    padding: 6px 10px;
+    border-radius: 6px;
+    color: #334155;
+    text-decoration: none;
+  }
+  .sidebar a.active {
+    background: #dbeafe;
+    color: #1d4ed8;
+    font-weight: 600;
+  }
+  .content {
+    padding: 24px 32px;
+  }
+  .content h1 {
+    margin: 0 0 10px 0;
+    font-size: 24px;
+  }
+  .content p {
+    margin: 0 0 14px 0;
+    color: #334155;
+  }
+  pre {
+    margin: 0 0 16px 0;
+    padding: 14px 16px;
+    background: #0f172a;
+    color: #e2e8f0;
+    border-radius: 6px;
+    font-family: monospace;
+    font-size: 13px;
+    line-height: 1.45;
+    overflow: hidden;
+  }
+  code {
+    font-family: monospace;
+  }
+</style>
+</head>
+<body>
+  <div class="docs-shell">
+    <aside class="sidebar">
+      <h2>Guide</h2>
+      <ul>
+        <li><a class="active" href="#overview">Overview</a></li>
+        <li><a href="#display-list">Display List</a></li>
+        <li><a href="#reftests">Visual Reftests</a></li>
+        <li><a href="#sandbox">Site Isolation</a></li>
+      </ul>
+    </aside>
+    <main class="content">
+      <h1>Two-Column Grid Documentation</h1>
+      <p>
+        CSS Grid separates the fixed 220px navigation rail from the fluid
+        documentation column. Preformatted code blocks preserve indentation.
+      </p>
+      <pre><code>page, err := render.NewSize(ctx, html, 960, 640)
+if err != nil {
+    return err
+}
+pngBytes := page.Probe().PNGWithContext(ctx)</code></pre>
+      <p>
+        Visual diffing highlights pixel divergences between Own Browser and the
+        reference Chromium rendering.
+      </p>
+    </main>
+  </div>
+</body>
+</html>

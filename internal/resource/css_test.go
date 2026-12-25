@@ -153,3 +153,145 @@ func TestStylesheetSlotsCycleAndDepth(t *testing.T) {
 		}
 	})
 }
+
+func TestEvalMediaQuery(t *testing.T) {
+	tests := []struct {
+		query  string
+		vw     int
+		scheme string
+		want   bool
+	}{
+		{"", 1280, "light", true},
+		{"all", 1280, "light", true},
+		{"screen", 1280, "light", true},
+		{"print", 1280, "light", false},
+		{"not print", 1280, "light", true},
+		{"not screen", 1280, "light", false},
+		{"only screen and (min-width: 768px)", 1280, "light", true},
+		{"screen and (min-width: 1400px)", 1280, "light", false},
+		{"screen and (max-width: 768px)", 1280, "light", false},
+		{"screen and (max-width: 768px)", 640, "light", true},
+		{"(min-width: 48em)", 768, "light", true},
+		{"(min-width: 48em)", 767, "light", false},
+		{"(width >= 1024px)", 1280, "light", true},
+		{"(600px <= width <= 1280px)", 1024, "light", true},
+		{"(600px <= width <= 1000px)", 1280, "light", false},
+		{"(prefers-color-scheme: light)", 1280, "light", true},
+		{"(prefers-color-scheme: dark)", 1280, "light", false},
+		{"(prefers-color-scheme: dark)", 1280, "dark", true},
+		{"print, screen and (min-width: 1000px)", 1280, "light", true},
+		{"print, screen and (max-width: 500px)", 1280, "light", false},
+	}
+
+	for _, tc := range tests {
+		if got := EvalMediaQuery(tc.query, tc.vw, tc.scheme); got != tc.want {
+			t.Fatalf("EvalMediaQuery(%q, %d, %q) = %v, want %v", tc.query, tc.vw, tc.scheme, got, tc.want)
+		}
+	}
+}
+
+func TestFilterMediaCSS(t *testing.T) {
+	css := `
+@import "base.css";
+@import "print.css" print;
+@import "wide.css" screen and (min-width: 1024px);
+body { color: #111; }
+@media print {
+  .nav { display: none; }
+}
+@media screen and (min-width: 768px) {
+  .layout { display: flex; }
+  @media (prefers-color-scheme: dark) {
+    .layout { background: #000; }
+  }
+  @media (prefers-color-scheme: light) {
+    .layout { background: #fff; }
+  }
+}
+@media screen and (max-width: 600px) {
+  .mobile-only { display: block; }
+}
+.literal { content: "@media print { .keep { color: red; } }"; }
+`
+
+	got := FilterMediaCSS(css, 1280, "light")
+
+	for _, want := range []string{
+		`@import "base.css";`,
+		`@import "wide.css" screen and (min-width: 1024px);`,
+		`body { color: #111; }`,
+		`.layout { display: flex; }`,
+		`.layout { background: #fff; }`,
+		`content: "@media print { .keep { color: red; } }"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("filtered CSS missing %q:\n%s", want, got)
+		}
+	}
+
+	for _, drop := range []string{
+		`print.css`,
+		`.nav { display: none; }`,
+		`.layout { background: #000; }`,
+		`.mobile-only`,
+	} {
+		if strings.Contains(got, drop) {
+			t.Fatalf("filtered CSS should have dropped %q:\n%s", drop, got)
+		}
+	}
+}
+
+func TestRewriteCSSDataURIs(t *testing.T) {
+	base := target(t, "https://a.test/css/site.css")
+	css := `
+.icon-svg { background-image: url("data:image/svg+xml,<svg onload='alert(1)'><script>x()</script><circle r='4'/></svg>"); }
+.icon-bad { background-image: url("data:text/html,<script>alert(1)</script>"); }
+.icon-mask { mask-image: url("data:application/javascript,alert(1)"); }
+.icon-png { background-image: url("data:image/png;base64,iVBORw0KGgo="); }
+.rel-img { background-image: url("../img/hero.png"); }
+`
+	got := RewriteCSS(css, base, func(resolved *url.URL) (string, bool) {
+		if resolved.String() == "https://a.test/img/hero.png" {
+			return "data:image/png;base64,HERO", true
+		}
+		return "", false
+	})
+
+	if strings.Contains(got, "alert(1)") || strings.Contains(got, "text/html") || strings.Contains(got, "application/javascript") {
+		t.Fatalf("unsafe data URI leaked into rewritten CSS:\n%s", got)
+	}
+	if !strings.Contains(got, `mask-image: none;`) {
+		t.Fatalf("expected mask-image to neutralize to none:\n%s", got)
+	}
+	if !strings.Contains(got, `url("data:image/png;base64,iVBORw0KGgo=")`) {
+		t.Fatalf("valid PNG data URI should be preserved:\n%s", got)
+	}
+	if !strings.Contains(got, `url("data:image/png;base64,HERO")`) {
+		t.Fatalf("relative URL should be resolved and rewritten:\n%s", got)
+	}
+	if !strings.Contains(got, `url("data:image/svg+xml;base64,`) {
+		t.Fatalf("expected sanitized SVG data URI to be re-encoded:\n%s", got)
+	}
+}
+
+func TestNestedImportMediaAndRelativeURLs(t *testing.T) {
+	rootURL := target(t, "https://a.test/static/css/app.css")
+	subURL := target(t, "https://a.test/static/css/components/card.css")
+
+	info := ParseCSS(`@import "components/card.css" screen and (min-width: 768px);`, rootURL)
+	if len(info.Imports) != 1 {
+		t.Fatalf("imports = %+v, want 1", info.Imports)
+	}
+	if info.Imports[0].URL.String() != subURL.String() {
+		t.Fatalf("import URL = %v, want %v", info.Imports[0].URL, subURL)
+	}
+	if info.Imports[0].Media != "screen and (min-width: 768px)" {
+		t.Fatalf("import Media = %q", info.Imports[0].Media)
+	}
+
+	subCSS := `@media screen and (min-width: 768px) { .card { background: url("../../img/bg.webp"); } }`
+	subInfo := ParseCSS(subCSS, subURL)
+	if len(subInfo.URLs) != 1 || subInfo.URLs[0].URL.String() != "https://a.test/static/img/bg.webp" {
+		t.Fatalf("nested relative URL = %+v", subInfo.URLs)
+	}
+}

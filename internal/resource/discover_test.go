@@ -88,3 +88,46 @@ func TestDiscoverHTMLIgnoresCommentsRawTextAndTemplate(t *testing.T) {
 		t.Fatalf("script 1 = %+v", got.Scripts[1])
 	}
 }
+
+func TestDiscoverHTMLSrcsetAndPicture(t *testing.T) {
+	doc := `<!doctype html>
+<head>
+  <link rel="stylesheet" href="screen.css" media="screen">
+  <link rel="stylesheet" href="print.css" media="print">
+</head>
+<body>
+  <img srcset="thumb-400.jpg 400w, thumb-1280.jpg 1280w" alt="No src fallback">
+  <img src="lowres.jpg" srcset="https://cdn.example/w_600,q_80/hero.jpg 600w, https://cdn.example/w_1280,q_80/hero.jpg 1280w" width="1280" height="720">
+  <picture>
+    <source type="image/avif" srcset="photo.avif 1280w">
+    <source media="(max-width: 600px)" srcset="photo-mobile.webp 600w">
+    <source type="image/webp" media="(min-width: 768px)" srcset="photo-desktop.webp 1280w">
+    <img src="photo-fallback.jpg" width="800" height="600">
+  </picture>
+  <picture>
+    <source media="(max-width: 400px)" srcset="tiny.png 400w">
+    <img src="fallback-only.png">
+  </picture>
+</body>`
+
+	got := DiscoverHTMLWithViewport(doc, target(t, "https://a.test/news/story.html"), 1280, 1.0)
+
+	if len(got.Stylesheets) != 1 || got.Stylesheets[0].URL.String() != "https://a.test/news/screen.css" {
+		t.Fatalf("stylesheets = %+v, want only screen.css", got.Stylesheets)
+	}
+
+	wantImages := []string{
+		"https://a.test/news/thumb-1280.jpg",
+		"https://cdn.example/w_1280,q_80/hero.jpg",
+		"https://a.test/news/photo-desktop.webp",
+		"https://a.test/news/fallback-only.png",
+	}
+	if len(got.Images) != len(wantImages) {
+		t.Fatalf("images = %+v, want %d", got.Images, len(wantImages))
+	}
+	for i, want := range wantImages {
+		if got.Images[i].URL.String() != want {
+			t.Fatalf("image[%d] = %v, want %s", i, got.Images[i].URL, want)
+		}
+	}
+}

@@ -39,3 +39,27 @@ Core invariants:
 2. **Non-Linux Host OSes (`P09.08`, `P09.G`)**: macOS (`Seatbelt` / App Sandbox) and Windows (`AppContainer` / Job Objects) sandboxes are not yet implemented. `ProbeSandbox` returns `ErrSandboxUnavailable` on non-Linux hosts so they remain in `ModeRestricted`.
 3. **Linux Kernel Namespace / Seccomp-BPF Hardening**: Current Linux isolation enforces `PR_SET_NO_NEW_PRIVS`, `RLIMIT_CPU`, `RLIMIT_NOFILE`, `RLIMIT_CORE=0`, memory limits, stripped environment, zero inherited extra FDs, and parent process-group watchdog termination. Full seccomp-BPF syscall filtering and network/mount namespaces (`CLONE_NEWNET` / `CLONE_NEWUSER`) are tracked for host-specific hardening before enabling arbitrary untrusted remote scripts in release builds.
 4. **Independent Third-Party Security Review (`P09.G`)**: Required before removing the restricted-mode gate for arbitrary remote scripts on any OS. Until completed, remote script execution remains gated behind explicit local/test configuration.
+
+## Multi-OS Sandbox Roadmap & Review Checklist (macOS / Windows)
+
+Until native sandboxes are implemented and audited on non-Linux hosts, `ProbeSandbox` in `internal/isolation/sandbox_other.go` fails closed (`ErrSandboxUnavailable`) and `ModeController` locks execution in `ModeRestricted`. Before `P09.G` sign-off can enable `ModeIsolated` on macOS or Windows, the following OS-specific controls and automated verification checks are required:
+
+### macOS (`darwin` — Seatbelt / `sandbox-exec` / App Sandbox)
+
+- **Profile enforcement**: Launch renderer children under a deny-by-default Seatbelt profile (`sandbox_init` / App Sandbox entitlement) blocking outbound network sockets (`(deny network*)`), filesystem writes outside the disposable child workdir, and process spawning (`(deny process-exec*)`, `(deny process-fork)`).
+- **Mach / IPC hygiene**: Restrict Mach service lookups (`(deny mach-lookup)`) to the minimal set required by the Go runtime and explicit broker IPC pipes; disable clipboard, camera, microphone, and Keychain access inside the renderer process.
+- **Resource & lifetime ceilings**: Enforce `RLIMIT_CPU`, `RLIMIT_NOFILE`, `RLIMIT_CORE=0`, memory watchdog termination, and process-group cleanup (`setpgid` + `SIGKILL`) on tab crash or close.
+- **Verification**: Run the full `internal/isolation` suite on `darwin/arm64` and `darwin/amd64`, including environment/FD hygiene, CPU/watchdog kill tests, and fail-closed reload tests.
+
+### Windows (`windows` — AppContainer / Job Objects)
+
+- **Low-privilege token**: Launch renderer children inside a dedicated **AppContainer** (or Restricted Token with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` and zero network/private-network/filesystem capabilities) with `DISABLE_MAX_PRIVILEGE` and untrusted integrity level.
+- **Job Object limits**: Assign every renderer child to a Windows **Job Object** configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `JOB_OBJECT_LIMIT_ACTIVE_PROCESS=1`, `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, `JOB_OBJECT_LIMIT_PROCESS_TIME`, and UI restrictions (`JOB_OBJECT_UILIMIT_READCLIPBOARD`, `JOB_OBJECT_UILIMIT_WRITECLIPBOARD`, `JOB_OBJECT_UILIMIT_GLOBALATOMS`, `JOB_OBJECT_UILIMIT_HANDLES`).
+- **Handle & environment hygiene**: Create child processes with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` limited strictly to the broker stdin/stdout IPC handles (`bInheritHandles` scoped to explicit pipes only) and a stripped environment block containing no parent credentials.
+- **Verification**: Run the full `internal/isolation` suite on `windows/amd64` and `windows/arm64`, verifying AppContainer capability denial, Job Object memory/CPU/process termination, handle non-inheritance, and fail-closed transitions when Job/AppContainer setup fails.
+
+### Pre-`P09.G` Sign-Off Gate
+
+- [ ] Native `sandbox_darwin.go` and `sandbox_windows.go` pass `internal/isolation` and `internal/broker` suites with `-race`.
+- [ ] `ProbeSandbox` verifies active OS enforcement at startup, on config change, and on tab reload, failing closed to `ModeRestricted` on any error.
+- [ ] Independent third-party security review completed and findings resolved before enabling arbitrary remote scripts in release builds.

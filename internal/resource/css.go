@@ -1,7 +1,9 @@
 package resource
 
 import (
+	"encoding/base64"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/chinmay-sawant/own-browser/internal/navigation"
@@ -14,6 +16,7 @@ const MaxImportDepth = 8
 type CSSImport struct {
 	Raw   string
 	URL   *url.URL
+	Media string
 	Start int
 	End   int
 }
@@ -28,8 +31,9 @@ type CSSURL struct {
 
 // CSSInfo holds @import rules and url() references extracted from a stylesheet.
 type CSSInfo struct {
-	Imports []CSSImport
-	URLs    []CSSURL
+	Imports  []CSSImport
+	URLs     []CSSURL
+	DataURLs []CSSURL
 }
 
 // ParseCSS scans a stylesheet for @import directives and url(...) references,
@@ -78,19 +82,27 @@ func ParseCSS(source string, base *url.URL) CSSInfo {
 			matchURLPrefix(source, i) {
 			if raw, end, ok := scanURLFunction(source, i); ok {
 				trimmed := strings.TrimSpace(raw)
-				if trimmed != "" && !isIgnoredCSSURL(trimmed) {
-					var resolved *url.URL
-					if base != nil {
-						if u, err := navigation.Resolve(base, trimmed); err == nil {
-							resolved = u
+				if trimmed != "" {
+					if isDataCSSURL(trimmed) {
+						info.DataURLs = append(info.DataURLs, CSSURL{
+							Raw:   trimmed,
+							Start: i,
+							End:   end,
+						})
+					} else if !isIgnoredCSSURL(trimmed) {
+						var resolved *url.URL
+						if base != nil {
+							if u, err := navigation.Resolve(base, trimmed); err == nil {
+								resolved = u
+							}
 						}
+						info.URLs = append(info.URLs, CSSURL{
+							Raw:   trimmed,
+							URL:   resolved,
+							Start: i,
+							End:   end,
+						})
 					}
-					info.URLs = append(info.URLs, CSSURL{
-						Raw:   trimmed,
-						URL:   resolved,
-						Start: i,
-						End:   end,
-					})
 				}
 				i = end
 				continue
@@ -102,12 +114,13 @@ func ParseCSS(source string, base *url.URL) CSSInfo {
 	return info
 }
 
-// RewriteCSS strips @import directives and rewrites non-data, non-fragment
-// url(...) references using replaceURL. Any external reference that replaceURL
-// declines (or that cannot be resolved) is neutralized to url("").
+// RewriteCSS strips @import directives, sanitizes or neutralizes unsafe data:
+// URIs, and rewrites non-data, non-fragment url(...) references using
+// replaceURL. Any external reference that replaceURL declines (or that cannot
+// be resolved) is neutralized to url("").
 func RewriteCSS(source string, base *url.URL, replaceURL func(resolved *url.URL) (string, bool)) string {
 	info := ParseCSS(source, base)
-	if len(info.Imports) == 0 && len(info.URLs) == 0 {
+	if len(info.Imports) == 0 && len(info.URLs) == 0 && len(info.DataURLs) == 0 {
 		return source
 	}
 
@@ -116,7 +129,7 @@ func RewriteCSS(source string, base *url.URL, replaceURL func(resolved *url.URL)
 		end   int
 		text  string
 	}
-	edits := make([]edit, 0, len(info.Imports)+len(info.URLs))
+	edits := make([]edit, 0, len(info.Imports)+len(info.URLs)+len(info.DataURLs))
 	for _, imp := range info.Imports {
 		edits = append(edits, edit{start: imp.Start, end: imp.End, text: ""})
 	}
@@ -131,6 +144,14 @@ func RewriteCSS(source string, base *url.URL, replaceURL func(resolved *url.URL)
 			}
 		}
 		edits = append(edits, edit{start: ref.Start, end: ref.End, text: replacement})
+	}
+	for _, ref := range info.DataURLs {
+		if replacement, changed := rewriteDataCSSURL(source, ref); changed {
+			edits = append(edits, edit{start: ref.Start, end: ref.End, text: replacement})
+		}
+	}
+	if len(edits) == 0 {
+		return source
 	}
 
 	// Edits from ParseCSS are non-overlapping; sort by start offset.
@@ -243,14 +264,19 @@ func parseImportRule(s string, start int, base *url.URL) (CSSImport, int, bool) 
 		return CSSImport{}, 0, false
 	}
 
-	// Advance to the terminating ';' (or '{' / EOF) while respecting comments and strings.
+	// Advance to the terminating ';' (or '{' / EOF) while respecting comments and strings,
+	// capturing any optional media query list between the URL and the terminator.
+	var mediaBuf strings.Builder
 	for i < len(s) {
 		if i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
 			i = skipCSSComment(s, i)
+			mediaBuf.WriteByte(' ')
 			continue
 		}
 		if s[i] == '"' || s[i] == '\'' {
+			startStr := i
 			_, i = scanCSSString(s, i)
+			mediaBuf.WriteString(s[startStr:i])
 			continue
 		}
 		if s[i] == ';' {
@@ -260,6 +286,7 @@ func parseImportRule(s string, start int, base *url.URL) (CSSImport, int, bool) 
 		if s[i] == '{' {
 			break
 		}
+		mediaBuf.WriteByte(s[i])
 		i++
 	}
 
@@ -273,6 +300,7 @@ func parseImportRule(s string, start int, base *url.URL) (CSSImport, int, bool) 
 	return CSSImport{
 		Raw:   trimmed,
 		URL:   resolved,
+		Media: strings.TrimSpace(mediaBuf.String()),
 		Start: start,
 		End:   i,
 	}, i, true
@@ -342,7 +370,482 @@ func isIgnoredCSSURL(raw string) bool {
 	if strings.HasPrefix(raw, "#") {
 		return true
 	}
+	return isDataCSSURL(raw)
+}
+
+func isDataCSSURL(raw string) bool {
 	return len(raw) >= 5 && strings.EqualFold(raw[:5], "data:")
+}
+
+func rewriteDataCSSURL(source string, ref CSSURL) (string, bool) {
+	neutral := `url("")`
+	if inMaskProperty(source, ref.Start) {
+		neutral = "none"
+	}
+
+	s := strings.TrimSpace(ref.Raw)
+	if len(s) < 5 || !strings.EqualFold(s[:5], "data:") {
+		return neutral, true
+	}
+	rest := s[5:]
+	comma := strings.IndexByte(rest, ',')
+	if comma < 0 {
+		return neutral, true
+	}
+	mediaType, _, _, err := parseDataURIMeta(rest[:comma])
+	if err != nil {
+		return neutral, true
+	}
+
+	// Preserve inline font data URIs untouched (e.g. @font-face src).
+	if strings.HasPrefix(mediaType, "font/") ||
+		mediaType == "application/font-woff" ||
+		mediaType == "application/font-woff2" ||
+		mediaType == "application/octet-stream" {
+		return "", false
+	}
+
+	// Disallow non-image data URIs (such as text/html or application/javascript).
+	if _, ok := allowedDataURIMIMEs[mediaType]; !ok {
+		return neutral, true
+	}
+
+	// Sanitize inline SVG data URIs and re-encode safely as base64.
+	if mediaType == "image/svg+xml" {
+		_, sanitized, err := DecodeDataURI(s, DefaultMaxDataURIBytes)
+		if err != nil {
+			return neutral, true
+		}
+		encoded := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(sanitized)
+		return `url("` + encoded + `")`, true
+	}
+
+	// Validate raster image data URIs fit within limits and are well-formed.
+	if _, _, err := DecodeDataURI(s, DefaultMaxDataURIBytes); err != nil {
+		return neutral, true
+	}
+	return "", false
+}
+
+// FilterMediaCSS evaluates @media rules and @import media conditions against
+// viewportWidth and colorScheme ("light" or "dark"). Non-matching @media blocks
+// (such as print-only rules or non-matching color schemes/widths) are dropped,
+// while matching @media blocks are unwrapped so their inner rules apply directly.
+func FilterMediaCSS(css string, viewportWidth int, colorScheme string) string {
+	var out strings.Builder
+	out.Grow(len(css))
+
+	n := len(css)
+	i := 0
+	for i < n {
+		// Preserve comments verbatim.
+		if i+1 < n && css[i] == '/' && css[i+1] == '*' {
+			end := skipCSSComment(css, i)
+			out.WriteString(css[i:end])
+			i = end
+			continue
+		}
+		// Preserve quoted strings verbatim.
+		if css[i] == '"' || css[i] == '\'' {
+			_, end := scanCSSString(css, i)
+			out.WriteString(css[i:end])
+			i = end
+			continue
+		}
+
+		// Handle @import with a media query list.
+		if css[i] == '@' && matchKeyword(css, i+1, "import") {
+			if imp, next, ok := parseImportRule(css, i, nil); ok {
+				if imp.Media == "" || EvalMediaQuery(imp.Media, viewportWidth, colorScheme) {
+					out.WriteString(css[i:next])
+				}
+				i = next
+				continue
+			}
+		}
+
+		// Handle @media blocks.
+		if css[i] == '@' && matchKeyword(css, i+1, "media") {
+			preludeStart := i + 1 + len("media")
+			bodyStart, ok := findMediaBlockStart(css, preludeStart)
+			if ok {
+				bodyEnd := findMatchingBrace(css, bodyStart)
+				prelude := css[preludeStart:bodyStart]
+				body := css[bodyStart+1 : bodyEnd]
+				if EvalMediaQuery(prelude, viewportWidth, colorScheme) {
+					out.WriteString(FilterMediaCSS(body, viewportWidth, colorScheme))
+				}
+				if bodyEnd < n && css[bodyEnd] == '}' {
+					i = bodyEnd + 1
+				} else {
+					i = bodyEnd
+				}
+				continue
+			}
+		}
+
+		out.WriteByte(css[i])
+		i++
+	}
+	return out.String()
+}
+
+func findMediaBlockStart(s string, i int) (int, bool) {
+	n := len(s)
+	for i < n {
+		if i+1 < n && s[i] == '/' && s[i+1] == '*' {
+			i = skipCSSComment(s, i)
+			continue
+		}
+		if s[i] == '"' || s[i] == '\'' {
+			_, i = scanCSSString(s, i)
+			continue
+		}
+		if s[i] == '{' {
+			return i, true
+		}
+		if s[i] == ';' || s[i] == '}' {
+			return i, false
+		}
+		i++
+	}
+	return n, false
+}
+
+func findMatchingBrace(s string, openPos int) int {
+	n := len(s)
+	depth := 1
+	i := openPos + 1
+	for i < n {
+		if i+1 < n && s[i] == '/' && s[i+1] == '*' {
+			i = skipCSSComment(s, i)
+			continue
+		}
+		if s[i] == '"' || s[i] == '\'' {
+			_, i = scanCSSString(s, i)
+			continue
+		}
+		if s[i] == '{' {
+			depth++
+		} else if s[i] == '}' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+		i++
+	}
+	return n
+}
+
+// EvalMediaQuery evaluates a CSS media query list (comma-separated OR list)
+// against viewportWidth (in CSS px) and colorScheme ("light" or "dark").
+func EvalMediaQuery(query string, viewportWidth int, colorScheme string) bool {
+	if viewportWidth <= 0 {
+		viewportWidth = DefaultViewportWidth
+	}
+	scheme := strings.ToLower(strings.TrimSpace(colorScheme))
+	if scheme == "" {
+		scheme = "light"
+	}
+
+	cleaned := stripCSSComments(query)
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return true
+	}
+
+	parts := splitTopLevelCommas(cleaned)
+	for _, part := range parts {
+		if evalSingleMediaQuery(strings.TrimSpace(part), viewportWidth, scheme) {
+			return true
+		}
+	}
+	return false
+}
+
+func stripCSSComments(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
+			i = skipCSSComment(s, i)
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func splitTopLevelCommas(s string) []string {
+	var parts []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
+}
+
+func evalSingleMediaQuery(q string, viewportWidth int, scheme string) bool {
+	if q == "" {
+		return false
+	}
+
+	tokens := tokenizeMediaQuery(q)
+	if len(tokens) == 0 {
+		return false
+	}
+
+	negate := false
+	idx := 0
+	if strings.EqualFold(tokens[idx], "not") {
+		negate = true
+		idx++
+	} else if strings.EqualFold(tokens[idx], "only") {
+		idx++
+	}
+	if idx >= len(tokens) {
+		return false
+	}
+
+	result := true
+	expectTerm := true
+	for idx < len(tokens) {
+		tok := tokens[idx]
+		idx++
+
+		if !expectTerm {
+			if strings.EqualFold(tok, "and") {
+				expectTerm = true
+				continue
+			}
+			// Malformed media query without 'and' combinator.
+			result = false
+			break
+		}
+
+		expectTerm = false
+		if strings.HasPrefix(tok, "(") && strings.HasSuffix(tok, ")") {
+			if !evalMediaFeature(strings.TrimSpace(tok[1:len(tok)-1]), viewportWidth, scheme) {
+				result = false
+			}
+		} else {
+			if !evalMediaType(strings.ToLower(tok)) {
+				result = false
+			}
+		}
+	}
+
+	if expectTerm {
+		// Trailing 'and' with no following term.
+		result = false
+	}
+	if negate {
+		return !result
+	}
+	return result
+}
+
+func tokenizeMediaQuery(s string) []string {
+	var tokens []string
+	n := len(s)
+	i := 0
+	for i < n {
+		for i < n && isCSSSpace(s[i]) {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		if s[i] == '(' {
+			start := i
+			depth := 1
+			i++
+			for i < n && depth > 0 {
+				if s[i] == '(' {
+					depth++
+				} else if s[i] == ')' {
+					depth--
+				}
+				i++
+			}
+			tokens = append(tokens, s[start:i])
+			continue
+		}
+		start := i
+		for i < n && !isCSSSpace(s[i]) && s[i] != '(' {
+			i++
+		}
+		tokens = append(tokens, s[start:i])
+	}
+	return tokens
+}
+
+func evalMediaType(mt string) bool {
+	switch mt {
+	case "all", "screen":
+		return true
+	case "print", "speech", "aural", "braille", "embossed", "handheld", "projection", "tty", "tv":
+		return false
+	default:
+		return false
+	}
+}
+
+func evalMediaFeature(expr string, viewportWidth int, scheme string) bool {
+	if expr == "" {
+		return false
+	}
+
+	// Standard colon form: (feature: value)
+	if colon := strings.IndexByte(expr, ':'); colon >= 0 {
+		name := strings.ToLower(strings.TrimSpace(expr[:colon]))
+		val := strings.ToLower(strings.TrimSpace(expr[colon+1:]))
+		switch name {
+		case "min-width":
+			px, ok := parseCSSLengthPx(val, viewportWidth)
+			return ok && float64(viewportWidth) >= px
+		case "max-width":
+			px, ok := parseCSSLengthPx(val, viewportWidth)
+			return ok && float64(viewportWidth) <= px
+		case "width":
+			px, ok := parseCSSLengthPx(val, viewportWidth)
+			return ok && float64(viewportWidth) == px
+		case "prefers-color-scheme":
+			return val == scheme
+		case "orientation":
+			return val == "landscape"
+		case "hover":
+			return val == "hover"
+		case "pointer":
+			return val == "fine"
+		case "prefers-reduced-motion":
+			return val == "no-preference"
+		default:
+			return false
+		}
+	}
+
+	// Media Queries Level 4 range form: e.g. (width >= 768px), (600px <= width <= 1200px)
+	if strings.ContainsAny(expr, "<>=") {
+		return evalWidthRangeFeature(expr, viewportWidth)
+	}
+
+	// Bare boolean features, e.g. (color), (grid)
+	switch strings.ToLower(expr) {
+	case "color", "hover":
+		return true
+	default:
+		return false
+	}
+}
+
+func evalWidthRangeFeature(expr string, viewportWidth int) bool {
+	// Tokenize around <=, >=, <, >, =
+	var parts []string
+	var ops []string
+	i := 0
+	start := 0
+	for i < len(expr) {
+		if i+1 < len(expr) && (expr[i:i+2] == "<=" || expr[i:i+2] == ">=") {
+			parts = append(parts, strings.TrimSpace(expr[start:i]))
+			ops = append(ops, expr[i:i+2])
+			i += 2
+			start = i
+			continue
+		}
+		if expr[i] == '<' || expr[i] == '>' || expr[i] == '=' {
+			parts = append(parts, strings.TrimSpace(expr[start:i]))
+			ops = append(ops, expr[i:i+1])
+			i++
+			start = i
+			continue
+		}
+		i++
+	}
+	parts = append(parts, strings.TrimSpace(expr[start:]))
+
+	vw := float64(viewportWidth)
+	evalVal := func(tok string) (float64, bool) {
+		if strings.EqualFold(tok, "width") {
+			return vw, true
+		}
+		return parseCSSLengthPx(strings.ToLower(tok), viewportWidth)
+	}
+
+	if len(ops) == 1 && len(parts) == 2 {
+		if !strings.EqualFold(parts[0], "width") && !strings.EqualFold(parts[1], "width") {
+			return false
+		}
+		lhs, ok1 := evalVal(parts[0])
+		rhs, ok2 := evalVal(parts[1])
+		return ok1 && ok2 && compareRangeOp(lhs, ops[0], rhs)
+	}
+	if len(ops) == 2 && len(parts) == 3 && strings.EqualFold(parts[1], "width") {
+		lhs, ok1 := evalVal(parts[0])
+		rhs, ok2 := evalVal(parts[2])
+		return ok1 && ok2 && compareRangeOp(lhs, ops[0], vw) && compareRangeOp(vw, ops[1], rhs)
+	}
+	return false
+}
+
+func compareRangeOp(a float64, op string, b float64) bool {
+	switch op {
+	case "<":
+		return a < b
+	case "<=":
+		return a <= b
+	case ">":
+		return a > b
+	case ">=":
+		return a >= b
+	case "=":
+		return a == b
+	default:
+		return false
+	}
+}
+
+func parseCSSLengthPx(val string, viewportWidth int) (float64, bool) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return 0, false
+	}
+	if val == "0" {
+		return 0, true
+	}
+	switch {
+	case strings.HasSuffix(val, "px"):
+		n, err := strconv.ParseFloat(strings.TrimSpace(val[:len(val)-2]), 64)
+		return n, err == nil
+	case strings.HasSuffix(val, "rem"):
+		n, err := strconv.ParseFloat(strings.TrimSpace(val[:len(val)-3]), 64)
+		return n * 16.0, err == nil
+	case strings.HasSuffix(val, "em"):
+		n, err := strconv.ParseFloat(strings.TrimSpace(val[:len(val)-2]), 64)
+		return n * 16.0, err == nil
+	case strings.HasSuffix(val, "vw"):
+		n, err := strconv.ParseFloat(strings.TrimSpace(val[:len(val)-2]), 64)
+		return n * float64(viewportWidth) / 100.0, err == nil
+	default:
+		return 0, false
+	}
 }
 
 func inMaskProperty(source string, offset int) bool {

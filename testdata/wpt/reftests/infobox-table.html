@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Infobox Table Reftest</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #202122;
+    font-family: sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .page {
+    padding: 20px 24px;
+    max-width: 920px;
+  }
+  h1 {
+    margin: 0 0 12px 0;
+    padding-bottom: 6px;
+    font-size: 24px;
+    font-weight: 700;
+    border-bottom: 1px solid #a2a9b1;
+  }
+  h2 {
+    margin: 18px 0 8px 0;
+    padding-bottom: 4px;
+    font-size: 18px;
+    border-bottom: 1px solid #c8ccd1;
+  }
+  p {
+    margin: 0 0 10px 0;
+  }
+  .infobox {
+    float: right;
+    width: 260px;
+    margin: 0 0 14px 20px;
+    border: 1px solid #a2a9b1;
+    border-collapse: collapse;
+    background: #f8f9fa;
+    font-size: 13px;
+  }
+  .infobox th, .infobox td {
+    padding: 6px 8px;
+    border-top: 1px solid #eaecf0;
+    vertical-align: top;
+    text-align: left;
+  }
+  .infobox .infobox-title {
+    background: #cedff2;
+    color: #102030;
+    font-size: 15px;
+    font-weight: 700;
+    text-align: center;
+    border-top: none;
+  }
+  .infobox th.label {
+    width: 96px;
+    color: #3a3d40;
+    font-weight: 600;
+  }
+  a {
+    color: #0645ad;
+    text-decoration: none;
+  }
+</style>
+</head>
+<body>
+  <main class="page">
+    <h1>Own Browser Engine</h1>
+    <table class="infobox" aria-label="Engine summary">
+      <tr>
+        <th class="infobox-title" colspan="2">Own Browser</th>
+      </tr>
+      <tr>
+        <th class="label">Language</th>
+        <td>Go</td>
+      </tr>
+      <tr>
+        <th class="label">Layout</th>
+        <td>Blinkless</td>
+      </tr>
+      <tr>
+        <th class="label">Rasterizer</th>
+        <td>Skialess</td>
+      </tr>
+      <tr>
+        <th class="label">Scripting</th>
+        <td>Ekuma (ES2024)</td>
+      </tr>
+      <tr>
+        <th class="label">License</th>
+        <td>MIT</td>
+      </tr>
+    </table>
+    <p>
+      Own Browser is a deterministic desktop browser written in Go. It separates
+      HTML parsing, CSS cascade, box layout, vector display-list painting, and
+      sandboxed script execution into auditable packages.
+    </p>
+    <p>
+      A floated infobox table sits on the right margin while body paragraphs flow
+      alongside it and continue cleanly below the table once the float clears.
+    </p>
+    <h2>Architecture</h2>
+    <p>
+      Each navigation produces a retained vector display list before rasterizing
+      frames. Visual reftests compare the rendered pixels against a reference
+      browser at fixed desktop viewports.
+    </p>
+  </main>
+</body>
+</html>

@@ -42,10 +42,42 @@ var bookmarks = []bookmark{
 }
 
 const (
-	bookmarkTop    = 50
-	bookmarkHeight = 24
-	statusTop      = 78
+	bookmarkTop      = 50
+	bookmarkHeight   = 24
+	statusTop        = 78
+	maxTabTitleRunes = 32
 )
+
+// sanitizeTabTitle normalizes control characters and whitespace in a tab title
+// and truncates overly long titles with an ellipsis so the tab strip stays
+// compact at normal and 200% zoom widths.
+func sanitizeTabTitle(raw string, maxRunes int) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	spacePending := false
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			spacePending = b.Len() > 0
+			continue
+		}
+		if spacePending {
+			b.WriteByte(' ')
+			spacePending = false
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" {
+		return "New Tab"
+	}
+	if maxRunes > 1 {
+		runes := []rune(cleaned)
+		if len(runes) > maxRunes {
+			return string(runes[:maxRunes-1]) + "…"
+		}
+	}
+	return cleaned
+}
 
 func bookmarkRects(width int) []image.Rectangle {
 	rects := make([]image.Rectangle, 0, len(bookmarks))

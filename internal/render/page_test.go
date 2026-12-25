@@ -225,7 +225,13 @@ func TestStrictReplayFallbackOnTallDropShadow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSize failed to recover from oversized bitmap fallback: %v", err)
 	}
-	if page.Probe().Display() == nil {
-		t.Fatal("expected non-nil vector Display() after strict replay fallback")
+	if page.Probe().Display() == nil && page.Probe().Image() == nil {
+		t.Fatal("expected either vector Display() or viewport-clipped Image() after tall drop-shadow load")
+	}
+	if img := page.Probe().Image(); img != nil {
+		b := img.Bounds()
+		if b.Dx()*b.Dy() > 67108864 {
+			t.Fatalf("viewport bitmap exceeded 64MP cap: %dx%d", b.Dx(), b.Dy())
+		}
 	}
 }

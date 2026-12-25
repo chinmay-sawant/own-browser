@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flex Navbar Reftest</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #f6f8fa;
+    color: #1f2328;
+    font-family: sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .navbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 24px;
+    background: #0d1117;
+    color: #f0f6fc;
+    border-bottom: 1px solid #30363d;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 16px;
+    font-weight: 700;
+  }
+  .brand-dot {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border-radius: 6px;
+    background: #2f81f7;
+  }
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+  }
+  .nav-links a {
+    color: #c9d1d9;
+    text-decoration: none;
+    font-weight: 500;
+  }
+  .nav-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .pill {
+    display: inline-block;
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .pill-secondary {
+    background: #21262d;
+    color: #f0f6fc;
+    border: 1px solid #30363d;
+  }
+  .pill-primary {
+    background: #238636;
+    color: #ffffff;
+    border: 1px solid #2ea043;
+  }
+  .hero {
+    margin: 24px;
+    padding: 24px;
+    background: #ffffff;
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+  }
+  .hero h1 {
+    margin: 0 0 8px 0;
+    font-size: 22px;
+  }
+  .hero p {
+    margin: 0;
+    color: #57606a;
+  }
+</style>
+</head>
+<body>
+  <header class="navbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>OwnFrame</span>
+    </div>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="#docs">Docs</a>
+      <a href="#layout">Layout</a>
+      <a href="#compat">Compat</a>
+      <a href="#releases">Releases</a>
+    </nav>
+    <div class="nav-actions">
+      <a class="pill pill-secondary" href="#signin">Sign in</a>
+      <a class="pill pill-primary" href="#start">Get Started</a>
+    </div>
+  </header>
+  <section class="hero">
+    <h1>Flexbox Navigation Bar</h1>
+    <p>Verifies horizontal alignment, space-between distribution, link spacing, and rounded pill buttons.</p>
+  </section>
+</body>
+</html>

@@ -48,14 +48,23 @@ type ScriptMeta struct {
 // DiscoverHTML tokenizes HTML and extracts stylesheets, images, scripts, and
 // the first valid <base href> outside <template>, comments, and raw text elements.
 func DiscoverHTML(source string, docURL *url.URL) Discovery {
+	return DiscoverHTMLWithViewport(source, docURL, DefaultViewportWidth, DefaultDPR)
+}
+
+// DiscoverHTMLWithViewport tokenizes HTML like DiscoverHTML, using viewportWidth
+// and dpr to select responsive <picture>/<source> and <img srcset> candidates
+// and filter <link rel="stylesheet" media="..."> rules.
+func DiscoverHTMLWithViewport(source string, docURL *url.URL, viewportWidth int, dpr float64) Discovery {
 	d := Discovery{BaseURL: docURL}
 	z := html.NewTokenizer(strings.NewReader(source))
 
 	var (
-		hasBase       bool
-		templateDepth int
-		inStyle       bool
-		styleBuf      strings.Builder
+		hasBase         bool
+		templateDepth   int
+		pictureDepth    int
+		pictureSelected string
+		inStyle         bool
+		styleBuf        strings.Builder
 	)
 
 	for {
@@ -117,6 +126,9 @@ func DiscoverHTML(source string, docURL *url.URL) Discovery {
 				if !hasRelToken(attrs["rel"], "stylesheet") {
 					continue
 				}
+				if media := strings.TrimSpace(attrs["media"]); media != "" && !EvalMediaQuery(media, viewportWidth, "light") {
+					continue
+				}
 				href := strings.TrimSpace(attrs["href"])
 				if href == "" {
 					continue
@@ -133,12 +145,45 @@ func DiscoverHTML(source string, docURL *url.URL) Discovery {
 					styleBuf.Reset()
 				}
 
-			case "img":
-				if !hasAttr {
+			case "picture":
+				if tt == html.StartTagToken {
+					pictureDepth++
+					if pictureDepth == 1 {
+						pictureSelected = ""
+					}
+				}
+
+			case "source":
+				if pictureDepth == 0 || !hasAttr || pictureSelected != "" {
 					continue
 				}
 				attrs := readAttrs(z)
-				src := strings.TrimSpace(attrs["src"])
+				if typ := strings.TrimSpace(attrs["type"]); typ != "" && !isSupportedPictureType(typ) {
+					continue
+				}
+				if media := strings.TrimSpace(attrs["media"]); media != "" && !EvalMediaQuery(media, viewportWidth, "light") {
+					continue
+				}
+				if srcset := strings.TrimSpace(attrs["srcset"]); srcset != "" {
+					if chosen := SelectSrcset(srcset, viewportWidth, dpr); chosen != "" {
+						pictureSelected = chosen
+					}
+				}
+
+			case "img":
+				attrs := map[string]string(nil)
+				if hasAttr {
+					attrs = readAttrs(z)
+				}
+				var src string
+				if pictureDepth > 0 && pictureSelected != "" {
+					src = pictureSelected
+				} else if srcset := strings.TrimSpace(attrs["srcset"]); srcset != "" {
+					src = SelectSrcset(srcset, viewportWidth, dpr)
+				}
+				if src == "" {
+					src = strings.TrimSpace(attrs["src"])
+				}
 				if src == "" {
 					continue
 				}
@@ -179,6 +224,15 @@ func DiscoverHTML(source string, docURL *url.URL) Discovery {
 			if name == "template" {
 				if templateDepth > 0 {
 					templateDepth--
+				}
+				continue
+			}
+			if name == "picture" && templateDepth == 0 {
+				if pictureDepth > 0 {
+					pictureDepth--
+				}
+				if pictureDepth == 0 {
+					pictureSelected = ""
 				}
 				continue
 			}
@@ -235,4 +289,14 @@ func resolveOptional(base *url.URL, raw string) *url.URL {
 		return nil
 	}
 	return u
+}
+
+func isSupportedPictureType(raw string) bool {
+	mt := raw
+	if semi := strings.IndexByte(mt, ';'); semi >= 0 {
+		mt = mt[:semi]
+	}
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	_, ok := allowedDataURIMIMEs[mt]
+	return ok
 }
