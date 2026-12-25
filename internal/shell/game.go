@@ -27,8 +27,18 @@ type game struct {
 	font        *text.GoTextFaceSource
 }
 
+// RunOptions configures the desktop browser window.
+type RunOptions struct {
+	DevTools bool
+}
+
 // Run keeps the browser controls outside the page's paint and input bounds.
 func Run(ctx context.Context) error {
+	return RunWithOptions(ctx, RunOptions{DevTools: true})
+}
+
+// RunWithOptions starts the desktop browser with the given options.
+func RunWithOptions(ctx context.Context, opts RunOptions) error {
 	face, err := text.NewGoTextFaceSource(bytes.NewReader(goregular.TTF))
 	if err != nil {
 		return err
@@ -37,13 +47,17 @@ func Run(ctx context.Context) error {
 		initWinW = 1280
 		initH    = 720
 	)
+	pageW := initWinW
+	if opts.DevTools {
+		pageW = initWinW - devDockCalcWidth(initWinW)
+	}
 	r := &reader{
 		ctx:           ctx,
 		winWidth:      initWinW,
-		width:         initWinW - devDockCalcWidth(initWinW),
+		width:         pageW,
 		height:        initH,
 		focused:       -1,
-		devTools:      true,
+		devTools:      opts.DevTools,
 		asyncLayout:   true,
 		assetDebounce: 300 * time.Millisecond,
 		client:        resource.NewClient(),
@@ -61,7 +75,7 @@ func Run(ctx context.Context) error {
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	ebiten.SetWindowSizeLimits(420, 250, -1, -1)
 	ebiten.SetWindowSize(r.winWidth, r.height+barHeight)
-	return ebiten.RunGame(g)
+	return ebiten.RunGameWithOptions(g, &ebiten.RunGameOptions{SingleThread: true})
 }
 
 func (g *game) Layout(w, h int) (int, int) {
