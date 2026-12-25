@@ -339,3 +339,28 @@ func TestStylesheetSlotsOrderingImportsAndFailure(t *testing.T) {
 		t.Fatalf("@import directive remained in assembled CSS:\n%s", assembled)
 	}
 }
+
+// Many queued images must not be rejected just because their combined
+// worst-case size exceeds the document budget; only requests in flight hold a
+// reservation and the rest wait for it.
+func TestSchedulerManyImagesShareSmallBudget(t *testing.T) {
+	const n, maxBytes = 12, 1000
+	budget := NewBudget(2500)
+	s := NewScheduler(funcFetcher(func(ctx context.Context, u *url.URL, kind Kind, mb int64) (AssetResponse, error) {
+		return AssetResponse{URL: u, Status: 200, MIME: "image/png", Body: []byte("x")}, nil
+	}), SchedulerConfig{Budget: budget, MediaConcurrency: 4})
+	out := make(chan Completion, n)
+	for i := range n {
+		u := target(t, "https://a.test/"+strings.Repeat("i", i+1)+".png")
+		s.Fetch(t.Context(), 1, RequestKey{URL: u.String(), Kind: KindImage}, u, maxBytes, out)
+	}
+	for range n {
+		if c := <-out; c.Err != nil {
+			t.Fatalf("image rejected: %v", c.Err)
+		}
+	}
+	s.Wait()
+	if budget.Reserved() != 0 {
+		t.Fatalf("reserved = %d", budget.Reserved())
+	}
+}

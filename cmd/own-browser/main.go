@@ -18,14 +18,14 @@ import (
 )
 
 func configureGC() {
-	// Go's default GOGC=100 triggers GC on every 2x heap growth with no memory
-	// limit. Raising GOGC with a 1 GiB soft cap cuts GC frequency during large
-	// page layouts while keeping RSS bounded. Respect explicit env overrides.
+	// The soft limit only guards against runaway growth. Set it close to the
+	// live heap and the collector runs continuously, stalling the window.
+	// Respect explicit env overrides.
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(1 << 30)
+		debug.SetMemoryLimit(2 << 30)
 	}
 	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(200)
+		debug.SetGCPercent(100)
 	}
 }
 

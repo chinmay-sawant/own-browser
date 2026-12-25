@@ -58,7 +58,7 @@ func (k Kind) acceptHeader() (string, bool) {
 	case KindStylesheet:
 		return "text/css,*/*;q=0.1", true
 	case KindImage:
-		return "image/png,image/jpeg,image/gif,image/webp,*/*;q=0.1", true
+		return "image/png,image/jpeg,image/gif,image/webp,image/svg+xml,*/*;q=0.1", true
 	case KindFont:
 		return "font/woff2,font/woff,font/ttf,font/otf,*/*;q=0.1", true
 	default:
@@ -74,7 +74,7 @@ func (k Kind) allowsMIME(mediaType string) bool {
 		return mediaType == "text/css"
 	case KindImage:
 		switch mediaType {
-		case "image/png", "image/jpeg", "image/gif", "image/webp":
+		case "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml":
 			return true
 		}
 		return false
@@ -179,7 +179,7 @@ func (c *Client) FetchAsset(ctx context.Context, target *url.URL, kind Kind, max
 		}
 		return AssetResponse{}, safeError(err)
 	}
-	if kind == KindStylesheet || kind == KindDocument {
+	if kind == KindStylesheet || kind == KindDocument || mediaType == "image/svg+xml" {
 		body, err = decodeTextBytes(body, params["charset"], maxBytes)
 		if err != nil {
 			return AssetResponse{}, err

@@ -217,3 +217,41 @@ func parseSrcsetCandidate(rawURL, descStr string) (srcsetCandidate, bool) {
 func isASCIIWhitespace(ch byte) bool {
 	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f'
 }
+
+// ResolveImageSource picks the single URL an <img> displays. src acts as an
+// implicit 1x candidate when srcset uses density descriptors, per the HTML
+// standard. Discovery and document sanitizing both call this so the URL that is
+// fetched is exactly the URL written into the rendered document.
+func ResolveImageSource(src, srcset string, viewportWidth int, dpr float64) string {
+	src = strings.TrimSpace(src)
+	srcset = strings.TrimSpace(srcset)
+	if srcset == "" {
+		return src
+	}
+	hasWidth := false
+	for _, c := range parseSrcset(srcset) {
+		if c.width > 0 {
+			hasWidth = true
+			break
+		}
+	}
+	if !hasWidth && src != "" {
+		srcset += ", " + src + " 1x"
+	}
+	if chosen := SelectSrcset(srcset, viewportWidth, dpr); chosen != "" {
+		return chosen
+	}
+	return src
+}
+
+// SelectPictureSource returns the srcset candidate of a <picture><source>
+// element, or "" when its type or media condition rules it out.
+func SelectPictureSource(typ, media, srcset string, viewportWidth int, dpr float64) string {
+	if typ = strings.TrimSpace(typ); typ != "" && !isSupportedPictureType(typ) {
+		return ""
+	}
+	if media = strings.TrimSpace(media); media != "" && !EvalMediaQuery(media, viewportWidth, "light") {
+		return ""
+	}
+	return SelectSrcset(strings.TrimSpace(srcset), viewportWidth, dpr)
+}

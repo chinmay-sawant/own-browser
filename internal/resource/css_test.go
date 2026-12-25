@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -293,5 +294,86 @@ func TestNestedImportMediaAndRelativeURLs(t *testing.T) {
 	subInfo := ParseCSS(subCSS, subURL)
 	if len(subInfo.URLs) != 1 || subInfo.URLs[0].URL.String() != "https://a.test/static/img/bg.webp" {
 		t.Fatalf("nested relative URL = %+v", subInfo.URLs)
+	}
+}
+
+func TestRewriteCSSMaskImageSVGToIcon(t *testing.T) {
+	t.Run("single rule with paired -webkit-mask-image and mask-image", func(t *testing.T) {
+		css := `.vector-icon {
+  width: 20px;
+  height: 20px;
+  background-color: #3366cc;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20'%3E%3Ccircle cx='10' cy='10' r='8'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20'%3E%3Ccircle cx='10' cy='10' r='8'/%3E%3C/svg%3E");
+}`
+		got := RewriteCSS(css, nil, nil)
+		if strings.Contains(got, "data:image/svg+xml") {
+			t.Fatalf("expected SVG mask-image to be converted to PNG data URI:\n%s", got)
+		}
+		if !strings.Contains(got, `background-image: url("data:image/png;base64,`) {
+			t.Fatalf("expected background-image PNG data URI:\n%s", got)
+		}
+		if !strings.Contains(got, "background-repeat: no-repeat; background-size: contain; background-position: center; background-color: transparent !important; mask-image: none;") {
+			t.Fatalf("expected icon background properties and mask-image: none:\n%s", got)
+		}
+		if strings.Contains(got, "background-color: #3366cc") {
+			t.Fatalf("expected solid background-color to be cleared to transparent:\n%s", got)
+		}
+		// Paired -webkit-mask-image + mask-image should only emit one rasterized PNG.
+		if count := strings.Count(got, "data:image/png;base64,"); count != 1 {
+			t.Fatalf("expected 1 rasterized PNG for paired mask rules, got %d:\n%s", count, got)
+		}
+	})
+
+	t.Run("background-color after mask-image is still cleared to transparent", func(t *testing.T) {
+		css := `.icon {
+  mask-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect x='2' y='2' width='12' height='12'/></svg>");
+  background-color: #202122;
+}`
+		got := RewriteCSS(css, nil, nil)
+		if strings.Contains(got, "#202122") {
+			t.Fatalf("background-color after mask-image was not cleared:\n%s", got)
+		}
+		if !strings.Contains(got, "background-color: transparent") {
+			t.Fatalf("expected background-color: transparent:\n%s", got)
+		}
+	})
+
+	t.Run("split rules with currentColor base and per-icon mask-image", func(t *testing.T) {
+		css := `.vector-icon { background-color: currentColor; width: 20px; height: 20px; }
+.wikimedia-icon-search {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Cpath d='M12 2a8 8 0 100 16 8 8 0 000-16z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Cpath d='M12 2a8 8 0 100 16 8 8 0 000-16z'/%3E%3C/svg%3E");
+}`
+		got := RewriteCSS(css, nil, nil)
+		if !strings.Contains(got, `background-image: url("data:image/png;base64,`) {
+			t.Fatalf("expected split-rule icon to get PNG background-image:\n%s", got)
+		}
+		if !strings.Contains(got, "background-color: transparent !important; mask-image: none;") {
+			t.Fatalf("expected split-rule icon to override base background-color with transparent:\n%s", got)
+		}
+	})
+}
+
+func TestExternalMaskIcons(t *testing.T) {
+	base, _ := url.Parse("https://a.test/s.css")
+	css := `.icon.used{mask-image:url(u.svg)}.icon.unused{mask-image:url(x.svg)}`
+	icons := MaskIconURLs(css, base, map[string]bool{"icon": true, "used": true})
+	if len(icons) != 1 || icons[0].String() != "https://a.test/u.svg" {
+		t.Fatalf("icons = %v", icons)
+	}
+	svg := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><path d="M0 0h4v4z"/></svg>`))
+	out := RewriteCSS(css, base, func(u *url.URL) (string, bool) { return svg, u.Path == "/u.svg" })
+	if !strings.Contains(out, `background-image: url("data:image/png;base64,`) || !strings.Contains(out, "transparent !important") {
+		t.Fatalf("mask not converted: %s", out)
+	}
+}
+
+func TestBackgroundSVGIconDiscovery(t *testing.T) {
+	base, _ := url.Parse("https://a.test/s.css")
+	css := `a.external{background-position:right;background-image:url(arrow.svg?v1)}a.external{background:url(photo.png)}`
+	icons := MaskIconURLs(css, base, map[string]bool{"external": true})
+	if len(icons) != 1 || icons[0].Path != "/arrow.svg" {
+		t.Fatalf("icons = %v", icons)
 	}
 }

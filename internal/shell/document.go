@@ -2,14 +2,19 @@ package shell
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 
 	browser "github.com/chinmay-sawant/own-browser"
 	"github.com/chinmay-sawant/own-browser/internal/navigation"
+	"github.com/chinmay-sawant/own-browser/internal/render"
 	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 const homeURL = "https://a.test/start"
@@ -64,6 +69,7 @@ func staticDocument(resp resource.Response, embedded bool) (navigation.Entry, re
 		return navigation.Entry{}, resource.Discovery{}, errors.New("cannot parse HTML")
 	}
 	entry := navigation.Entry{URL: resp.URL, Status: resp.Status, Embedded: embedded}
+	resolvePictureSources(doc)
 	stripActive(doc, &entry)
 	if entry.Base == nil {
 		entry.Base = entry.URL
@@ -80,6 +86,53 @@ func staticDocument(resp resource.Response, embedded bool) (navigation.Entry, re
 	initialCSS = resource.RewriteCSS(initialCSS, entry.Base, nil)
 	entry.HTML = injectCSS(entry.BaseHTML, initialCSS)
 	return entry, disc, nil
+}
+
+// resolvePictureSources writes the <picture> candidate discovery would fetch
+// into each fallback <img> before stripActive removes <source> attributes.
+func resolvePictureSources(root *html.Node) {
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "picture" {
+			chosen := ""
+			var size []html.Attribute
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				if c.Type != html.ElementNode {
+					continue
+				}
+				if c.Data == "source" && chosen == "" {
+					sa := map[string]string{}
+					for _, a := range c.Attr {
+						sa[a.Key] = a.Val
+					}
+					chosen = resource.SelectPictureSource(sa["type"], sa["media"], sa["srcset"], resource.DefaultViewportWidth, resource.DefaultDPR)
+					if chosen != "" && sa["width"] != "" && sa["height"] != "" {
+						size = []html.Attribute{{Key: "width", Val: sa["width"]}, {Key: "height", Val: sa["height"]}}
+					}
+				}
+				if c.Data == "img" && chosen != "" {
+					for i, a := range c.Attr {
+						if a.Key == "src" || a.Key == "srcset" {
+							c.Attr[i].Key = "data-ob-orig-" + a.Key
+						}
+					}
+					c.Attr = append(c.Attr, html.Attribute{Key: "src", Val: chosen})
+					// The chosen source's size replaces the fallback image's.
+					if size != nil {
+						c.Attr = slices.DeleteFunc(c.Attr, func(a html.Attribute) bool {
+							return a.Key == "width" || a.Key == "height"
+						})
+						c.Attr = append(c.Attr, size...)
+					}
+					break
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
 }
 
 func injectCSS(baseHTML, css string) string {
@@ -117,6 +170,10 @@ func stripActive(parent *html.Node, entry *navigation.Entry) {
 	for n := parent.FirstChild; n != nil; {
 		next := n.NextSibling
 		if n.Type == html.ElementNode {
+			if n.Data == "input" && showPlaceholder(n) {
+				n = next
+				continue
+			}
 			switch n.Data {
 			case "title":
 				if entry.Title == "" && n.Namespace == "" && n.FirstChild != nil {
@@ -141,6 +198,34 @@ func stripActive(parent *html.Node, entry *navigation.Entry) {
 				if base == nil {
 					base = entry.URL
 				}
+				var widthHint, heightHint int
+				for _, a := range n.Attr {
+					switch a.Key {
+					case "width":
+						if v, err := strconv.Atoi(strings.TrimSpace(a.Val)); err == nil && v > 0 {
+							widthHint = v
+						}
+					case "height":
+						if v, err := strconv.Atoi(strings.TrimSpace(a.Val)); err == nil && v > 0 {
+							heightHint = v
+						}
+					}
+				}
+				// Pick the same candidate discovery fetches so the image registered
+				// under its URL matches the src written into the document.
+				var rawSrc, rawSrcset string
+				for _, a := range n.Attr {
+					switch a.Key {
+					case "src":
+						rawSrc = a.Val
+					case "srcset":
+						rawSrcset = a.Val
+					}
+				}
+				chosenSrc := resource.ResolveImageSource(rawSrc, rawSrcset, resource.DefaultViewportWidth, resource.DefaultDPR)
+				if rawSrc == "" && chosenSrc != "" {
+					n.Attr = append(n.Attr, html.Attribute{Key: "src", Val: chosenSrc})
+				}
 				kept := n.Attr[:0]
 				for _, a := range n.Attr {
 					switch a.Key {
@@ -150,10 +235,18 @@ func stripActive(parent *html.Node, entry *navigation.Entry) {
 						a.Val = sanitizeInlineStyle(a.Val)
 						kept = append(kept, a)
 					case "src":
+						trimmed := strings.TrimSpace(chosenSrc)
+						if len(trimmed) >= 5 && strings.EqualFold(trimmed[:5], "data:") {
+							if safeURI, ok := sanitizeImgDataURI(trimmed, widthHint, heightHint); ok {
+								a.Val = safeURI
+								kept = append(kept, a)
+							}
+							continue
+						}
 						if base == nil {
 							continue
 						}
-						resolved, err := navigation.Resolve(base, strings.TrimSpace(a.Val))
+						resolved, err := navigation.Resolve(base, trimmed)
 						if err != nil || (resolved.Scheme != "http" && resolved.Scheme != "https") {
 							continue
 						}
@@ -194,13 +287,41 @@ func stripActive(parent *html.Node, entry *navigation.Entry) {
 	}
 }
 
+// showPlaceholder turns a text input into an inert span carrying its
+// placeholder, so search boxes keep their label without becoming live controls.
+func showPlaceholder(n *html.Node) bool {
+	attrs := map[string]string{}
+	for _, a := range n.Attr {
+		attrs[a.Key] = a.Val
+	}
+	kind := strings.ToLower(attrs["type"])
+	if (kind != "" && kind != "text" && kind != "search") || attrs["placeholder"] == "" {
+		return false
+	}
+	n.Data, n.DataAtom = "span", atom.Span
+	n.Attr = []html.Attribute{
+		{Key: "id", Val: attrs["id"]},
+		{Key: "class", Val: attrs["class"]},
+		{Key: "style", Val: "display:inline-block;color:#72777d"},
+	}
+	n.AppendChild(&html.Node{Type: html.TextNode, Data: attrs["placeholder"]})
+	return true
+}
+
 // sanitizeInlineStyle neutralizes inline declarations (even with !important)
 // that force OwnFrame out of its vector display-list path into the 64MP software
-// bitmap fallback, while preserving all other inline styles.
+// bitmap fallback, while preserving all other inline styles and converting
+// SVG mask-image data URIs into rasterized background-image icons.
 func sanitizeInlineStyle(raw string) string {
 	lower := strings.ToLower(raw)
 	if !strings.Contains(lower, "background-attachment") && !strings.Contains(lower, "mask") {
 		return raw
+	}
+	if strings.Contains(lower, "mask") && strings.Contains(lower, "data:") {
+		rewritten := resource.RewriteCSS("x{"+raw+"}", nil, nil)
+		if strings.HasPrefix(rewritten, "x{") && strings.HasSuffix(rewritten, "}") {
+			raw = rewritten[2 : len(rewritten)-1]
+		}
 	}
 	var out strings.Builder
 	out.Grow(len(raw))
@@ -266,4 +387,29 @@ func sanitizeInlineStyle(raw string) string {
 	}
 	flushDecl(raw[start:])
 	return out.String()
+}
+
+func sanitizeImgDataURI(raw string, widthHint, heightHint int) (string, bool) {
+	mimeType, data, err := resource.DecodeDataURI(raw, resource.DefaultMaxDataURIBytes)
+	if err != nil {
+		return "", false
+	}
+	if mimeType == "image/svg+xml" {
+		pngBytes, _, _, err := resource.RasterizeSVG(data, resource.SVGRasterOptions{
+			MaxWidth:     resource.DefaultMaxSVGDim,
+			MaxHeight:    resource.DefaultMaxSVGDim,
+			MaxPixels:    resource.DefaultMaxSVGPixels,
+			TargetWidth:  widthHint,
+			TargetHeight: heightHint,
+		})
+		if err != nil {
+			return "", false
+		}
+		return "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes), true
+	}
+	verified, err := render.VerifyImage(data, render.DefaultImageLimits)
+	if err != nil {
+		return "", false
+	}
+	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(verified.Bytes), true
 }

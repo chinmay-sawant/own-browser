@@ -2,7 +2,9 @@ package resource
 
 import (
 	"encoding/base64"
+	"image/color"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -137,6 +139,14 @@ func RewriteCSS(source string, base *url.URL, replaceURL func(resolved *url.URL)
 		replacement := `url("")`
 		if inMaskProperty(source, ref.Start) {
 			replacement = "none"
+			// A fetched external SVG mask is handled like an inline one below.
+			if replaceURL != nil && ref.URL != nil {
+				if next, ok := replaceURL(ref.URL); ok && strings.HasPrefix(next, "data:image/svg+xml") {
+					ref.Raw = next
+					info.DataURLs = append(info.DataURLs, ref)
+					continue
+				}
+			}
 		}
 		if replaceURL != nil && ref.URL != nil {
 			if next, ok := replaceURL(ref.URL); ok {
@@ -145,9 +155,94 @@ func RewriteCSS(source string, base *url.URL, replaceURL func(resolved *url.URL)
 		}
 		edits = append(edits, edit{start: ref.Start, end: ref.End, text: replacement})
 	}
+	type maskDeclRef struct {
+		ref       CSSURL
+		declStart int
+		declEnd   int
+		hasSemi   bool
+		svgBytes  []byte
+	}
+	type blockKey struct {
+		start int
+		end   int
+	}
+	maskBlocks := make(map[blockKey][]maskDeclRef)
+	var maskBlockOrder []blockKey
+
 	for _, ref := range info.DataURLs {
+		if inMaskProperty(source, ref.Start) {
+			if mimeType, svgBytes, err := DecodeDataURI(ref.Raw, DefaultMaxDataURIBytes); err == nil && mimeType == "image/svg+xml" {
+				if dStart, dEnd, hasSemi, ok := findCSSDeclarationSpan(source, ref.Start, ref.End); ok {
+					bStart, bEnd, bOK := findCSSBlockSpan(source, ref.Start)
+					if bOK {
+						bk := blockKey{start: bStart, end: bEnd}
+						if _, exists := maskBlocks[bk]; !exists {
+							maskBlockOrder = append(maskBlockOrder, bk)
+						}
+						maskBlocks[bk] = append(maskBlocks[bk], maskDeclRef{
+							ref:       ref,
+							declStart: dStart,
+							declEnd:   dEnd,
+							hasSemi:   hasSemi,
+							svgBytes:  svgBytes,
+						})
+						continue
+					}
+				}
+			}
+		}
+		// A raster mask cannot be applied, so hide the box it would have cut
+		// out instead of painting it as a solid block.
+		if inMaskProperty(source, ref.Start) && strings.HasPrefix(strings.ToLower(ref.Raw), "data:image/png") {
+			edits = append(edits, edit{start: ref.Start, end: ref.End, text: "none; background-color: transparent !important"})
+			continue
+		}
 		if replacement, changed := rewriteDataCSSURL(source, ref); changed {
 			edits = append(edits, edit{start: ref.Start, end: ref.End, text: replacement})
+		}
+	}
+
+	for _, bk := range maskBlockOrder {
+		refs := maskBlocks[bk]
+		blockBody := source[bk.start+1 : bk.end]
+		tint, bgSpans := extractMaskBlockColorAndBGs(blockBody, bk.start+1)
+		// Icon sets name their link-colored variant in the selector.
+
+		// Rasterize the first valid SVG in this block once for all paired mask declarations.
+		var pngB64 string
+		for _, mr := range refs {
+			pngBytes, _, _, err := RasterizeSVG(mr.svgBytes, SVGRasterOptions{
+				MaxWidth:      128,
+				MaxHeight:     128,
+				MaxPixels:     128 * 128,
+				MinDimension:  32,
+				OverrideColor: &tint,
+			})
+			if err == nil {
+				pngB64 = base64.StdEncoding.EncodeToString(pngBytes)
+				break
+			}
+		}
+		if pngB64 == "" {
+			for _, mr := range refs {
+				edits = append(edits, edit{start: mr.ref.Start, end: mr.ref.End, text: "none"})
+			}
+			continue
+		}
+
+		for i, mr := range refs {
+			if i == 0 {
+				repl := `background-image: url("data:image/png;base64,` + pngB64 + `"); background-repeat: no-repeat; background-size: contain; background-position: center; background-color: transparent !important; mask-image: none`
+				if mr.hasSemi {
+					repl += ";"
+				}
+				edits = append(edits, edit{start: mr.declStart, end: mr.declEnd, text: repl})
+			} else {
+				edits = append(edits, edit{start: mr.declStart, end: mr.declEnd, text: ""})
+			}
+		}
+		for _, bg := range bgSpans {
+			edits = append(edits, edit{start: bg[0], end: bg[1], text: "transparent"})
 		}
 	}
 	if len(edits) == 0 {
@@ -873,6 +968,231 @@ foundColon:
 	}
 	prop := strings.ToLower(strings.TrimSpace(source[start:colon]))
 	return prop == "mask" || prop == "mask-image" || prop == "-webkit-mask" || prop == "-webkit-mask-image"
+}
+
+// findCSSDeclarationSpan returns the [start, end) byte span of the CSS
+// declaration containing [urlStart, urlEnd), along with whether the declaration
+// ended with a semicolon.
+func findCSSDeclarationSpan(source string, urlStart, urlEnd int) (start, end int, hasSemi, ok bool) {
+	if urlStart < 0 || urlEnd > len(source) || urlStart >= urlEnd {
+		return 0, 0, false, false
+	}
+	start = urlStart
+	for start > 0 && source[start-1] != ';' && source[start-1] != '{' && source[start-1] != '}' {
+		start--
+	}
+	for start < urlStart && isCSSSpace(source[start]) {
+		start++
+	}
+	i := urlEnd
+	depth := 0
+	for i < len(source) {
+		if i+1 < len(source) && source[i] == '/' && source[i+1] == '*' {
+			i = skipCSSComment(source, i)
+			continue
+		}
+		if source[i] == '"' || source[i] == '\'' {
+			_, i = scanCSSString(source, i)
+			continue
+		}
+		switch source[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ';':
+			if depth == 0 {
+				return start, i + 1, true, true
+			}
+		case '}':
+			if depth == 0 {
+				return start, i, false, true
+			}
+		}
+		i++
+	}
+	return start, len(source), false, true
+}
+
+// findCSSBlockSpan returns the indices of the enclosing '{' and matching '}'
+// around offset.
+func findCSSBlockSpan(source string, offset int) (openIdx, closeIdx int, ok bool) {
+	if offset <= 0 || offset >= len(source) {
+		return 0, 0, false
+	}
+	depth := 0
+	openIdx = -1
+	for i := offset - 1; i >= 0; i-- {
+		switch source[i] {
+		case '}':
+			depth++
+		case '{':
+			if depth == 0 {
+				openIdx = i
+				goto foundOpen
+			}
+			depth--
+		}
+	}
+foundOpen:
+	if openIdx < 0 {
+		return 0, 0, false
+	}
+	closeIdx = findMatchingBrace(source, openIdx)
+	if closeIdx >= len(source) || source[closeIdx] != '}' {
+		return 0, 0, false
+	}
+	return openIdx, closeIdx, true
+}
+
+var (
+	defaultMaskIconColor = color.RGBA{R: 0x20, G: 0x21, B: 0x22, A: 0xff}
+)
+
+// cssSelector returns the prelude of the rule whose block opens at openIdx.
+func cssSelector(source string, openIdx int) string {
+	start := openIdx
+	for start > 0 && source[start-1] != '{' && source[start-1] != '}' && source[start-1] != ';' {
+		start--
+	}
+	return source[start:openIdx]
+}
+
+var cssClassPattern = regexp.MustCompile(`\.(-?[_a-zA-Z][-_a-zA-Z0-9]*)`)
+
+// isIconReference reports a mask image, or an SVG painted as a background such
+// as the arrow after an external link.
+func isIconReference(css string, ref CSSURL) bool {
+	if inMaskProperty(css, ref.Start) {
+		return true
+	}
+	property := cssSelector(css, ref.Start)
+	property = strings.ToLower(strings.TrimSpace(property[:max(strings.IndexByte(property, ':'), 0)]))
+	return strings.HasPrefix(property, "background") &&
+		strings.HasSuffix(strings.ToLower(ref.URL.Path), ".svg")
+}
+
+// MaskIconURLs returns the external mask and SVG background images of rules that can match a
+// document using classes. Icon stylesheets declare hundreds of unused icons,
+// so fetching every one would be wasteful.
+func MaskIconURLs(css string, base *url.URL, classes map[string]bool) []*url.URL {
+	var out []*url.URL
+	for _, ref := range ParseCSS(css, base).URLs {
+		if ref.URL == nil || !isIconReference(css, ref) {
+			continue
+		}
+		openIdx, _, ok := findCSSBlockSpan(css, ref.Start)
+		if !ok {
+			continue
+		}
+	selectors:
+		for _, selector := range splitTopLevelCommas(cssSelector(css, openIdx)) {
+			for _, m := range cssClassPattern.FindAllStringSubmatch(selector, -1) {
+				if !classes[m[1]] {
+					continue selectors
+				}
+			}
+			out = append(out, ref.URL)
+			break
+		}
+	}
+	return out
+}
+
+// extractMaskBlockColorAndBGs scans declarations inside a CSS block body to
+// pick an explicit icon tint color (from background-color or color) and collect
+// the value byte spans of any background-color declarations so they can be
+// cleared to transparent.
+func extractMaskBlockColorAndBGs(blockBody string, baseOffset int) (color.RGBA, [][2]int) {
+	tint := defaultMaskIconColor
+	hasBGColor := false
+	hasTextColor := false
+	var bgSpans [][2]int
+
+	n := len(blockBody)
+	start := 0
+	depth := 0
+	flush := func(declStart, declEnd int) {
+		decl := blockBody[declStart:declEnd]
+		colon := strings.IndexByte(decl, ':')
+		if colon < 0 {
+			return
+		}
+		prop := strings.ToLower(strings.TrimSpace(decl[:colon]))
+		valStartRel := colon + 1
+		for valStartRel < len(decl) && isCSSSpace(decl[valStartRel]) {
+			valStartRel++
+		}
+		valEndRel := len(decl)
+		for valEndRel > valStartRel && isCSSSpace(decl[valEndRel-1]) {
+			valEndRel--
+		}
+		if valStartRel >= valEndRel {
+			return
+		}
+		rawVal := decl[valStartRel:valEndRel]
+		cleanVal := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rawVal), "!important"))
+
+		switch prop {
+		case "background-color":
+			bgSpans = append(bgSpans, [2]int{baseOffset + declStart + valStartRel, baseOffset + declStart + valEndRel})
+			if c, ok := parseConcreteCSSColor(cleanVal); ok {
+				tint = c
+				hasBGColor = true
+			}
+		case "color":
+			if !hasBGColor {
+				if c, ok := parseConcreteCSSColor(cleanVal); ok {
+					tint = c
+					hasTextColor = true
+				}
+			}
+		}
+		_ = hasTextColor
+	}
+
+	for i := 0; i < n; {
+		if i+1 < n && blockBody[i] == '/' && blockBody[i+1] == '*' {
+			i = skipCSSComment(blockBody, i)
+			continue
+		}
+		if blockBody[i] == '"' || blockBody[i] == '\'' {
+			_, i = scanCSSString(blockBody, i)
+			continue
+		}
+		switch blockBody[i] {
+		case '(', '{':
+			depth++
+		case ')', '}':
+			if depth > 0 {
+				depth--
+			}
+		case ';':
+			if depth == 0 {
+				flush(start, i)
+				start = i + 1
+			}
+		}
+		i++
+	}
+	if start < n {
+		flush(start, n)
+	}
+	return tint, bgSpans
+}
+
+func parseConcreteCSSColor(raw string) (color.RGBA, bool) {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" || lower == "currentcolor" || lower == "transparent" || lower == "inherit" || lower == "initial" || lower == "unset" || strings.HasPrefix(lower, "var(") {
+		return color.RGBA{}, false
+	}
+	c, ok := parseSVGColor(lower, defaultMaskIconColor)
+	if !ok || c.A == 0 {
+		return color.RGBA{}, false
+	}
+	return c, true
 }
 
 func isCSSSpace(ch byte) bool {

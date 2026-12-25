@@ -166,6 +166,15 @@ func TestFetchAssetPolicyAndBodyClose(t *testing.T) {
 			wantBody:    "RIFF",
 		},
 		{
+			name:        "image svg ok",
+			kind:        KindImage,
+			status:      200,
+			contentType: []string{"image/svg+xml; charset=utf-8"},
+			body:        `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>`,
+			maxBytes:    1024,
+			wantBody:    `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>`,
+		},
+		{
 			name:        "image html rejected",
 			kind:        KindImage,
 			status:      200,

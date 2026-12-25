@@ -158,16 +158,8 @@ func DiscoverHTMLWithViewport(source string, docURL *url.URL, viewportWidth int,
 					continue
 				}
 				attrs := readAttrs(z)
-				if typ := strings.TrimSpace(attrs["type"]); typ != "" && !isSupportedPictureType(typ) {
-					continue
-				}
-				if media := strings.TrimSpace(attrs["media"]); media != "" && !EvalMediaQuery(media, viewportWidth, "light") {
-					continue
-				}
-				if srcset := strings.TrimSpace(attrs["srcset"]); srcset != "" {
-					if chosen := SelectSrcset(srcset, viewportWidth, dpr); chosen != "" {
-						pictureSelected = chosen
-					}
+				if chosen := SelectPictureSource(attrs["type"], attrs["media"], attrs["srcset"], viewportWidth, dpr); chosen != "" {
+					pictureSelected = chosen
 				}
 
 			case "img":
@@ -178,11 +170,8 @@ func DiscoverHTMLWithViewport(source string, docURL *url.URL, viewportWidth int,
 				var src string
 				if pictureDepth > 0 && pictureSelected != "" {
 					src = pictureSelected
-				} else if srcset := strings.TrimSpace(attrs["srcset"]); srcset != "" {
-					src = SelectSrcset(srcset, viewportWidth, dpr)
-				}
-				if src == "" {
-					src = strings.TrimSpace(attrs["src"])
+				} else {
+					src = ResolveImageSource(attrs["src"], attrs["srcset"], viewportWidth, dpr)
 				}
 				if src == "" {
 					continue

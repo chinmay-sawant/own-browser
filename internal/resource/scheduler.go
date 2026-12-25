@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -37,6 +38,13 @@ func NewBudget(limit int64) *Budget {
 		limit = 0
 	}
 	return &Budget{limit: limit}
+}
+
+// Fits reports whether n bytes could ever be reserved given settled usage.
+func (b *Budget) Fits(n int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return n >= 0 && b.used+n <= b.limit
 }
 
 // Reserve attempts to reserve n bytes against the remaining budget.
@@ -201,19 +209,19 @@ func (s *Scheduler) Fetch(ctx context.Context, generation uint64, key RequestKey
 		return
 	}
 
-	var reserved int64
-	if s.budget != nil {
-		if !s.budget.Reserve(maxBytes) {
-			s.mu.Unlock()
-			s.deliver(ctx, out, Completion{
-				Generation: generation,
-				Key:        key,
-				Err:        ErrBudgetExceeded,
-			})
-			return
-		}
-		reserved = maxBytes
+	// The reservation is taken when the flight reaches the front of its lane,
+	// so queued requests do not hold their worst-case size and starve later
+	// requests of a different kind. Requests that can never fit fail now.
+	if s.budget != nil && !s.budget.Fits(maxBytes) {
+		s.mu.Unlock()
+		s.deliver(ctx, out, Completion{
+			Generation: generation,
+			Key:        key,
+			Err:        ErrBudgetExceeded,
+		})
+		return
 	}
+	var reserved int64
 
 	flightCtx, cancel := context.WithCancel(context.Background())
 	f := &flight{
@@ -287,7 +295,9 @@ func (s *Scheduler) runFlight(flightCtx context.Context, f *flight) {
 	lane := s.laneFor(f.key.Kind)
 	select {
 	case lane <- struct{}{}:
-		resp, err = s.fetcher.FetchAsset(flightCtx, f.target, f.key.Kind, f.maxBytes)
+		if err = s.reserve(flightCtx, f); err == nil {
+			resp, err = s.fetcher.FetchAsset(flightCtx, f.target, f.key.Kind, f.maxBytes)
+		}
 		<-lane
 	case <-flightCtx.Done():
 		err = flightCtx.Err()
@@ -326,6 +336,29 @@ func (s *Scheduler) runFlight(flightCtx context.Context, f *flight) {
 			Response:   resp,
 			Err:        err,
 		})
+	}
+}
+
+// reserve takes the flight's worst-case byte reservation. While other flights
+// hold reservations the budget may free up, so wait for them; fail only when
+// the request cannot fit even with nothing else in flight.
+func (s *Scheduler) reserve(ctx context.Context, f *flight) error {
+	if s.budget == nil {
+		return nil
+	}
+	for {
+		if s.budget.Reserve(f.maxBytes) {
+			f.reserved = f.maxBytes
+			return nil
+		}
+		if s.budget.Reserved() == 0 {
+			return ErrBudgetExceeded
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
 }
 

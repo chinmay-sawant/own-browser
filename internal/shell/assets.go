@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"encoding/base64"
 	"maps"
 	"net/url"
 	"path"
@@ -12,11 +13,13 @@ import (
 	"github.com/chinmay-sawant/own-browser/internal/render"
 	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"github.com/chinmay-sawant/ownframe"
+	"golang.org/x/net/html"
 )
 
 const (
-	docBudgetBytes int64 = 16 << 20
+	docBudgetBytes int64 = 128 << 20
 	maxStyleBytes  int64 = 2 << 20
+	maxIconBytes   int64 = 64 << 10
 )
 
 type docAssets struct {
@@ -35,6 +38,8 @@ type docAssets struct {
 	images         map[string]render.VerifiedImage
 	scheduledFonts map[string]bool
 	fontURIs       map[string]string
+	maskIcons      map[string]string // icon URL to data URI, "" until fetched
+	classes        map[string]bool
 	fonts          render.FontDiagnostics
 
 	inFlight      int
@@ -113,6 +118,8 @@ func (r *reader) startAssets(entry navigation.Entry, disc resource.Discovery) {
 		images:         make(map[string]render.VerifiedImage),
 		scheduledFonts: make(map[string]bool),
 		fontURIs:       make(map[string]string),
+		maskIcons:      make(map[string]string),
+		classes:        documentClasses(baseHTML),
 	}
 	r.docAssets = d
 
@@ -170,6 +177,49 @@ func (d *docAssets) scheduleFont(target *url.URL) {
 	d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindFont), target, render.MaxFontBytes, d.out)
 }
 
+func (d *docAssets) scheduleIcon(target *url.URL) {
+	keyURL := target.String()
+	if _, ok := d.maskIcons[keyURL]; ok {
+		return
+	}
+	d.maskIcons[keyURL] = ""
+	d.inFlight++
+	d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindImage), target, maxIconBytes, d.out)
+}
+
+// rewriteCSS inlines the fetched fonts and mask icons into the stylesheet.
+func (d *docAssets) rewriteCSS(css string) string {
+	return resource.RewriteCSS(css, d.baseURL, func(resolved *url.URL) (string, bool) {
+		if resolved == nil {
+			return "", false
+		}
+		if uri := d.maskIcons[resolved.String()]; uri != "" {
+			return uri, true
+		}
+		uri, ok := d.fontURIs[resolved.String()]
+		return uri, ok
+	})
+}
+
+func documentClasses(source string) map[string]bool {
+	classes := make(map[string]bool)
+	z := html.NewTokenizer(strings.NewReader(source))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return classes
+		case html.StartTagToken, html.SelfClosingTagToken:
+			for _, a := range z.Token().Attr {
+				if a.Key == "class" {
+					for class := range strings.FieldsSeq(a.Val) {
+						classes[class] = true
+					}
+				}
+			}
+		}
+	}
+}
+
 func (d *docAssets) apply(page *ownframe.Page, comp resource.Completion) (needHTMLReload, needRedraw bool) {
 	switch comp.Key.Kind {
 	case resource.KindStylesheet:
@@ -193,6 +243,9 @@ func (d *docAssets) apply(page *ownframe.Page, comp resource.Completion) (needHT
 		for _, fontURL := range fontURLs {
 			d.scheduleFont(fontURL)
 		}
+		for _, icon := range resource.MaskIconURLs(normalizedCSS, finalURL, d.classes) {
+			d.scheduleIcon(icon)
+		}
 		for _, id := range slotIDs {
 			children, err := d.slots.Complete(id, finalURL, normalizedCSS)
 			if err != nil {
@@ -207,6 +260,10 @@ func (d *docAssets) apply(page *ownframe.Page, comp resource.Completion) (needHT
 	case resource.KindImage:
 		if comp.Err != nil {
 			return false, false
+		}
+		if _, ok := d.maskIcons[comp.Key.URL]; ok && resource.LooksLikeSVG(comp.Response.Body) {
+			d.maskIcons[comp.Key.URL] = "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(comp.Response.Body)
+			return true, false
 		}
 		img, err := render.VerifyImage(comp.Response.Body, render.DefaultImageLimits)
 		if err != nil {
@@ -240,15 +297,7 @@ func (d *docAssets) apply(page *ownframe.Page, comp resource.Completion) (needHT
 }
 
 func (d *docAssets) currentHTML() string {
-	assembled := d.slots.Assemble()
-	rewritten := resource.RewriteCSS(assembled, d.baseURL, func(resolved *url.URL) (string, bool) {
-		if resolved == nil {
-			return "", false
-		}
-		uri, ok := d.fontURIs[resolved.String()]
-		return uri, ok
-	})
-	return injectCSS(d.baseHTML, rewritten)
+	return injectCSS(d.baseHTML, d.rewriteCSS(d.slots.Assemble()))
 }
 
 func (r *reader) drainAssets() bool {
@@ -381,7 +430,8 @@ func (r *reader) startAsyncAssetLayout() {
 	out := r.layoutResults
 	go func() {
 		page, layoutErr, err := preparePage(ctx, html, w, h, devTools)
-		if err == nil && len(images) > 0 {
+		if err == nil {
+			render.RegisterDataImages(page, html)
 			for src, img := range images {
 				render.ApplyImage(page, src, img)
 			}

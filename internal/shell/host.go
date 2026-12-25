@@ -516,6 +516,8 @@ func (h *browserHost) startHostAssets(entry navigation.Entry, disc resource.Disc
 		images:         make(map[string]render.VerifiedImage),
 		scheduledFonts: make(map[string]bool),
 		fontURIs:       make(map[string]string),
+		maskIcons:      make(map[string]string),
+		classes:        documentClasses(entry.BaseHTML),
 	}
 	h.docAssets = d
 
@@ -584,15 +586,7 @@ flush:
 	d.lastFlush = now
 
 	if needReload {
-		assembled := d.slots.Assemble()
-		rewritten := resource.RewriteCSS(assembled, d.baseURL, func(resolved *url.URL) (string, bool) {
-			if resolved == nil {
-				return "", false
-			}
-			uri, ok := d.fontURIs[resolved.String()]
-			return uri, ok
-		})
-		h.pageCSS = rewritten
+		h.pageCSS = d.rewriteCSS(d.slots.Assemble())
 		h.renderComposed(ctx)
 	} else if needRedraw {
 		if err := h.page.Redraw(ctx); err != nil {
@@ -621,6 +615,7 @@ func (h *browserHost) renderComposed(ctx context.Context) {
 		h.message = "page exceeds renderer source limit"
 		full = h.composeHTML(h.bodyHTML, "")
 	}
+	render.RegisterDataImages(h.page, full)
 	err := h.page.Load(ctx, full, ownframe.LoadOptions{StaticHTML: true, ReplaceCurrent: true})
 	if err != nil || h.page.Probe().Display() == nil {
 		// Either Load failed (e.g. software bitmap exceeded 64MP canvas limit)
@@ -650,6 +645,7 @@ func (h *browserHost) composeHTML(bodyHTML, pageCSS string) string {
 	var b strings.Builder
 	b.Grow(len(bodyHTML) + len(pageCSS) + 6144)
 	b.WriteString(`<!doctype html><html><head><meta charset="utf-8"><title>Own Browser</title>`)
+	b.WriteString(`<style>` + legacyCenterCSS + `</style>`)
 	if pageCSS != "" {
 		b.WriteString(`<style>`)
 		b.WriteString(strings.ReplaceAll(pageCSS, "</style", "<\\/style"))
@@ -849,6 +845,10 @@ const (
 	svgWinRestore = `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="3.4" y="1.8" width="6.8" height="6.8" rx="0.5"/><path d="M1.8 3.6V10.2h6.6" stroke-width="1.3"/></svg>`
 	svgWinClose   = `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="m2.5 2.5 7 7m0-7-7 7"/></svg>`
 )
+
+// legacyCenterCSS gives tables inside <center> the alignment old pages expect.
+// It comes before the page's styles so authors can override it.
+const legacyCenterCSS = `center > table { margin-left: auto; margin-right: auto; text-align: left; }`
 
 const browserChromeCSS = `
 html { scroll-padding-top: 82px !important; scrollbar-width: auto !important; scrollbar-color: #8ea3b2 #edf2f6 !important; }

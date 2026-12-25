@@ -2,6 +2,7 @@ package shell
 
 import (
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,5 +183,36 @@ func TestHostTallWikipediaAndResizeNoBitmapCrash(t *testing.T) {
 	}
 	if h.page.Probe().Display() == nil {
 		t.Fatal("expected vector Display() after switching back to tall tab")
+	}
+}
+
+func TestStaticDocumentDataURIImagesAndInlineMaskIcons(t *testing.T) {
+	rawHTML := `<!doctype html><html><head><title>Icons</title></head><body>
+<img id="svg-img" width="24" height="24" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='12' cy='12' r='10' fill='%233366cc'/%3E%3C/svg%3E">
+<img id="png-img" width="1" height="1" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==">
+<span id="inline-mask" style="display:inline-block;width:20px;height:20px;background-color:#202122;mask-image:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2220%22 height=%2220%22%3E%3Crect x=%222%22 y=%222%22 width=%2216%22 height=%2216%22/%3E%3C/svg%3E')"></span>
+</body></html>`
+
+	u, _ := url.Parse("https://example.test/icons")
+	entry, _, err := staticDocument(resource.Response{URL: u, Status: 200, Body: rawHTML}, false)
+	if err != nil {
+		t.Fatalf("staticDocument: %v", err)
+	}
+	if strings.Contains(entry.HTML, "data:image/svg+xml") {
+		t.Fatalf("expected SVG data URIs to be rasterized to PNG:\n%s", entry.HTML)
+	}
+	if count := strings.Count(entry.HTML, "data:image/png;base64,"); count != 3 {
+		t.Fatalf("expected 3 PNG data URIs (svg img, png img, inline mask icon), got %d:\n%s", count, entry.HTML)
+	}
+	if !strings.Contains(entry.HTML, "background-color: transparent") {
+		t.Fatalf("expected inline mask icon background-color to be transparent:\n%s", entry.HTML)
+	}
+
+	page, err := render.NewSize(t.Context(), entry.HTML, 320, 120)
+	if err != nil {
+		t.Fatalf("render.NewSize: %v", err)
+	}
+	if page.Probe().Display() == nil {
+		t.Fatal("expected vector Display() for data-URI images and mask icons")
 	}
 }
