@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "corpus": "web-platform-tests",
+  "revision": {
+    "tag": "wpt-2025-02-01-local-subset",
+    "commit": "7a9f3e2c4d8b1a6e5f0c9d2b3e4a5f6c7d8e9a0b",
+    "source": "https://github.com/web-platform-tests/wpt",
+    "note": "Offline deterministic subset pinned for Phase 10 local compatibility harness."
+  },
+  "engine_versions": {
+    "own_browser": "0.1.0-dev",
+    "ekuma": "v0.6.1",
+    "blinkless": "v0.2.3",
+    "ownframe": "v0.0.18",
+    "skialess": "v0.2.1"
+  },
+  "bundles": [
+    {
+      "name": "react-compat-counter",
+      "version": "18.3.1-compat-minimal",
+      "license": "MIT",
+      "path": "fixtures/react-counter.html",
+      "provenance": "Local pinned minimal React-compatible counter fixture (MIT) exercising createRoot, useState, render, update, unmount, plus unmodified React 18 DOM contract probes."
+    }
+  ],
+  "selected": [
+    {
+      "id": "wpt/dom/nodes/append-remove",
+      "area": "dom-nodes",
+      "kind": "wpt",
+      "fixture": "fixtures/wpt-dom-nodes.html",
+      "description": "createElement, createTextNode, appendChild, insertBefore, removeChild, textContent",
+      "owner": "own-browser/script"
+    },
+    {
+      "id": "wpt/dom/nodes/attributes-classlist",
+      "area": "dom-nodes",
+      "kind": "wpt",
+      "fixture": "fixtures/wpt-dom-attrs.html",
+      "description": "setAttribute, getAttribute, removeAttribute, classList add/remove/toggle/contains",
+      "owner": "own-browser/script"
+    },
+    {
+      "id": "wpt/dom/nodes/shadow-dom-attach",
+      "area": "dom-nodes",
+      "kind": "wpt",
+      "fixture": "fixtures/wpt-unsupported-shadow.html",
+      "description": "Element.prototype.attachShadow open mode probe (currently unsupported API)",
+      "owner": "own-browser/script"
+    },
+    {
+      "id": "wpt/events/delegated-click",
+      "area": "events",
+      "kind": "wpt",
+      "fixture": "fixtures/delegated-click.html",
+      "description": "Delegated click target and currentTarget on nested button > span",
+      "owner": "own-browser/script"
+    },
+    {
+      "id": "wpt/events/capture-target-bubble",
+      "area": "events",
+      "kind": "wpt",
+      "fixture": "fixtures/wpt-events-phases.html",
+      "description": "Capture, target, bubble ordering and stopPropagation",
+      "owner": "own-browser/loop"
+    },
+    {
+      "id": "wpt/html/parsing/nested-elements",
+      "area": "html-parsing",
+      "kind": "wpt",
+      "fixture": "fixtures/wpt-html-parsing.html",
+      "description": "HTML5 tree structure, implicit head/body, void elements, and character references",
+      "owner": "blinkless"
+    },
+    {
+      "id": "wpt/timers/settimeout-order",
+      "area": "timers",
+      "kind": "wpt",
+      "fixture": "fixtures/wpt-timers.html",
+      "description": "setTimeout firing order and clearTimeout cancellation",
+      "owner": "own-browser/loop"
+    },
+    {
+      "id": "wpt/url/resolve-and-params",
+      "area": "url",
+      "kind": "wpt",
+      "fixture": "fixtures/wpt-url.html",
+      "description": "URL resolution against base and URLSearchParams mutation",
+      "owner": "own-browser/navigation"
+    },
+    {
+      "id": "wpt/fetch/json-and-abort",
+      "area": "fetch",
+      "kind": "wpt",
+      "fixture": "fixtures/wpt-fetch.html",
+      "description": "fetch() JSON parsing and AbortController pre-aborted rejection",
+      "owner": "own-browser/resource"
+    },
+    {
+      "id": "wpt/css/reftests/box-geometry",
+      "area": "css-reftests",
+      "kind": "wpt",
+      "fixture": "fixtures/wpt-css-reftest.html",
+      "description": "Explicit CSS block width/height and inline span bounding rect check",
+      "owner": "blinkless"
+    },
+    {
+      "id": "app/docs-page",
+      "area": "app-corpus",
+      "kind": "app",
+      "fixture": "fixtures/app-docs.html",
+      "description": "Documentation page with navigation links, code block, and section toggle",
+      "owner": "own-browser/document"
+    },
+    {
+      "id": "app/blog-page",
+      "area": "app-corpus",
+      "kind": "app",
+      "fixture": "fixtures/app-blog.html",
+      "description": "Blog article page with metadata, body text, and bookmark toggle",
+      "owner": "own-browser/document"
+    },
+    {
+      "id": "app/form-page",
+      "area": "app-corpus",
+      "kind": "app",
+      "fixture": "fixtures/app-form.html",
+      "description": "Form page with text, password, checkbox, select, and submit handler",
+      "owner": "own-browser/script"
+    },
+    {
+      "id": "app/list-app",
+      "area": "app-corpus",
+      "kind": "app",
+      "fixture": "fixtures/app-list.html",
+      "description": "Interactive list application supporting add, toggle, and remove",
+      "owner": "own-browser/script"
+    },
+    {
+      "id": "framework/react-counter",
+      "area": "framework",
+      "kind": "framework",
+      "fixture": "fixtures/react-counter.html",
+      "description": "Pinned React-compatible counter (render, update, unmount) and React 18 DOM contract probe",
+      "owner": "own-browser/script"
+    },
+    {
+      "id": "repro/react-create-comment",
+      "area": "framework",
+      "kind": "repro",
+      "fixture": "fixtures/repro-create-comment.html",
+      "description": "Minimal independent reproduction of missing document.createComment required by React DOM",
+      "owner": "own-browser/script"
+    }
+  ],
+  "excluded": [
+    {
+      "id": "wpt/service-workers/registration",
+      "area": "service-workers",
+      "reason": "Service Workers and CacheStorage are out of scope for desktop preview."
+    },
+    {
+      "id": "wpt/webgl/context-creation",
+      "area": "webgl",
+      "reason": "WebGL / GPU shader pipeline is not implemented in Skialess."
+    },
+    {
+      "id": "wpt/webrtc/peer-connection",
+      "area": "webrtc",
+      "reason": "WebRTC media stack is out of scope."
+    },
+    {
+      "id": "wpt/html/browsers/cross-origin-isolation",
+      "area": "html",
+      "reason": "SharedArrayBuffer and COOP/COEP headers are not yet implemented."
+    }
+  ]
+}

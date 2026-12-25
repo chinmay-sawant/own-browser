@@ -1,0 +1,137 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>React Counter Compatibility Fixture (MIT)</title>
+  <style>
+    body { margin: 16px; font-family: sans-serif; }
+    button { padding: 8px 16px; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <output id="lifecycle">pending</output>
+  <output id="status">pending</output>
+  <script>
+    // Local pinned minimal React-compatible counter runtime (MIT).
+    // Exercises render, update, and unmount using ordinary DOM/event APIs
+    // without special-casing React, then probes the unmodified React 18 DOM
+    // contract to surface the first missing host API.
+    const ReactCompat = (() => {
+      function createElement(type, props, ...children) {
+        return { type, props: props || {}, children: children.flat() };
+      }
+
+      function createRoot(container) {
+        let currentComponent = null;
+        let stateSlots = [];
+        let cursor = 0;
+        let activeListeners = [];
+
+        function clearContainer() {
+          for (const [el, evt, fn] of activeListeners) {
+            el.removeEventListener(evt, fn);
+          }
+          activeListeners = [];
+          while (container.firstChild) {
+            container.removeChild(container.firstChild);
+          }
+        }
+
+        function mountVNode(vnode) {
+          if (typeof vnode === "string" || typeof vnode === "number") {
+            return document.createTextNode(String(vnode));
+          }
+          if (typeof vnode.type === "function") {
+            return mountVNode(vnode.type(vnode.props));
+          }
+          const el = document.createElement(vnode.type);
+          for (const [k, v] of Object.entries(vnode.props)) {
+            if (k === "onClick" && typeof v === "function") {
+              el.addEventListener("click", v);
+              activeListeners.push([el, "click", v]);
+            } else if (k === "id") {
+              el.id = v;
+            } else {
+              el.setAttribute(k, String(v));
+            }
+          }
+          for (const child of vnode.children) {
+            el.appendChild(mountVNode(child));
+          }
+          return el;
+        }
+
+        function rerender() {
+          cursor = 0;
+          clearContainer();
+          if (currentComponent) {
+            container.appendChild(mountVNode(currentComponent));
+          }
+        }
+
+        function useState(initial) {
+          const idx = cursor++;
+          if (idx >= stateSlots.length) {
+            stateSlots[idx] = initial;
+          }
+          const setState = next => {
+            stateSlots[idx] = typeof next === "function" ? next(stateSlots[idx]) : next;
+            rerender();
+          };
+          return [stateSlots[idx], setState];
+        }
+
+        return {
+          useState,
+          render(vnode) {
+            currentComponent = vnode;
+            rerender();
+          },
+          unmount() {
+            currentComponent = null;
+            stateSlots = [];
+            clearContainer();
+          }
+        };
+      }
+
+      return { createElement, createRoot };
+    })();
+
+    const root = ReactCompat.createRoot(document.getElementById("root"));
+    function Counter() {
+      const [count, setCount] = root.useState(0);
+      return ReactCompat.createElement(
+        "div",
+        { id: "counter-box" },
+        ReactCompat.createElement("span", { id: "count" }, count),
+        ReactCompat.createElement("button", { id: "inc", onClick: () => setCount(c => c + 1) }, "+1")
+      );
+    }
+
+    // 1. Render
+    root.render(ReactCompat.createElement(Counter, null));
+    const initial = document.getElementById("count")?.textContent;
+    // 2. Update via ordinary click
+    document.getElementById("inc").click();
+    const updated = document.getElementById("count")?.textContent;
+    // 3. Unmount
+    root.unmount();
+    const unmounted = document.getElementById("root").children.length === 0;
+
+    const lifecycleOk = initial === "0" && updated === "1" && unmounted;
+    document.getElementById("lifecycle").textContent =
+      lifecycleOk ? "LIFECYCLE_PASS" : "LIFECYCLE_FAIL:" + initial + "->" + updated + ":" + unmounted;
+
+    // 4. Probe unmodified React 18 DOM contract without special-casing.
+    if (typeof document.createComment !== "function") {
+      document.getElementById("status").textContent = "UNSUPPORTED:document.createComment";
+    } else if (typeof document.getElementById("root").nodeName !== "string") {
+      document.getElementById("status").textContent = "UNSUPPORTED:Node.prototype.nodeName";
+    } else {
+      document.getElementById("status").textContent = lifecycleOk ? "PASS" : "FAIL";
+    }
+  </script>
+</body>
+</html>

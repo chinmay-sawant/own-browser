@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>List Application</title>
+  <style>
+    body { margin: 16px; font-family: sans-serif; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Tasks</h1>
+    <input id="new-item" type="text" value="Ship Phase 10">
+    <button id="add-btn">Add</button>
+    <ul id="items"></ul>
+  </main>
+  <output id="status">pending</output>
+  <script>
+    const input = document.getElementById("new-item");
+    const addBtn = document.getElementById("add-btn");
+    const list = document.getElementById("items");
+
+    function addItem(label) {
+      const li = document.createElement("li");
+      li.textContent = label;
+      li.setAttribute("data-done", "false");
+      li.addEventListener("click", () => {
+        li.setAttribute("data-done", li.getAttribute("data-done") === "true" ? "false" : "true");
+      });
+      list.appendChild(li);
+      return li;
+    }
+
+    addBtn.addEventListener("click", () => {
+      addItem(input.value);
+    });
+
+    const first = addItem("Read spec");
+    addBtn.click();
+    first.click();
+    const ok = list.children.length === 2 &&
+      first.getAttribute("data-done") === "true" &&
+      list.lastChild.textContent === "Ship Phase 10";
+    list.removeChild(first);
+    document.getElementById("status").textContent = (ok && list.children.length === 1) ? "PASS" : "FAIL";
+  </script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WPT URL and URLSearchParams</title></head>
+<body>
+  <output id="status">pending</output>
+  <script>
+    const u = new URL("../docs/guide.html?tab=api&v=1#intro", "https://a.test/todo/index.html");
+    u.searchParams.set("v", "2");
+    u.searchParams.append("lang", "en");
+    const ok = u.origin === "https://a.test" &&
+      u.pathname === "/docs/guide.html" &&
+      u.searchParams.get("tab") === "api" &&
+      u.searchParams.get("v") === "2" &&
+      u.hash === "#intro";
+    document.getElementById("status").textContent = ok ? "PASS" : "FAIL:" + u.href;
+  </script>
+</body>
+</html>

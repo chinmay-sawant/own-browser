@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Minimal Repro: document.createComment</title></head>
+<body>
+  <div id="root"></div>
+  <output id="status">pending</output>
+  <script>
+    // Smallest independent HTML reproduction for React 18 DOM contract failure:
+    // ReactDOM calls document.createComment("") when mounting empty/suspense anchors.
+    if (typeof document.createComment !== "function") {
+      document.getElementById("status").textContent = "UNSUPPORTED:document.createComment";
+    } else {
+      const c = document.createComment("react-empty");
+      document.getElementById("root").appendChild(c);
+      document.getElementById("status").textContent = c.nodeType === 8 ? "PASS" : "FAIL";
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WPT Shadow DOM Probe</title></head>
+<body>
+  <div id="host"></div>
+  <output id="status">pending</output>
+  <script>
+    const host = document.getElementById("host");
+    if (typeof host.attachShadow !== "function") {
+      document.getElementById("status").textContent = "UNSUPPORTED:Element.prototype.attachShadow";
+    } else {
+      const root = host.attachShadow({ mode: "open" });
+      document.getElementById("status").textContent = root ? "PASS" : "FAIL";
+    }
+  </script>
+</body>
+</html>

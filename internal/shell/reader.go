@@ -18,6 +18,7 @@ import (
 )
 
 type result struct {
+	tabID     uint64
 	id        uint64
 	entry     navigation.Entry
 	disc      resource.Discovery

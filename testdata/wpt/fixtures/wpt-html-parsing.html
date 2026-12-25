@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WPT HTML Parsing</title></head>
+<body>
+  <section id="sec">
+    <p id="p1">One &amp; Two<br><span id="s1">Three</span></p>
+  </section>
+  <output id="status">pending</output>
+  <script>
+    const p1 = document.getElementById("p1");
+    const s1 = document.getElementById("s1");
+    const ok = p1.textContent === "One & TwoThree" &&
+      s1.tagName === "SPAN" &&
+      p1.querySelectorAll("br").length === 1;
+    document.getElementById("status").textContent = ok ? "PASS" : "FAIL:" + p1.textContent;
+  </script>
+</body>
+</html>

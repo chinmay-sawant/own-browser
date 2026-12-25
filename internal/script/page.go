@@ -16,14 +16,35 @@ import (
 	"github.com/hajimehoshi/ekuma"
 )
 
+// StorageBackend backs window.localStorage or window.sessionStorage for one origin.
+type StorageBackend interface {
+	GetItem(key string) (string, bool)
+	SetItem(key, value string) error
+	RemoveItem(key string) error
+	Clear() error
+	Keys() []string
+}
+
 // PageOptions is provided only for an embedded browsing context.
 type PageOptions struct {
-	URL         *url.URL
-	State       string
-	Transport   http.RoundTripper
-	Wake        func()
-	ChangeState func(target *url.URL, state string, replace bool) error
-	Traverse    func(delta int)
+	URL            *url.URL
+	State          string
+	Transport      http.RoundTripper
+	Wake           func()
+	ChangeState    func(target *url.URL, state string, replace bool) error
+	Traverse       func(delta int)
+	LocalStorage   StorageBackend
+	SessionStorage StorageBackend
+	GetCookie      func() string
+	SetCookie      func(string) error
+	AllowOrigin    func(*url.URL) bool
+}
+
+func (o PageOptions) allowsURL(u *url.URL) bool {
+	if resource.FixtureURL(u) {
+		return true
+	}
+	return o.AllowOrigin != nil && o.AllowOrigin(u)
 }
 
 type pageState struct {
@@ -45,7 +66,7 @@ var applicationJS string
 
 func (r *Runtime) installPage(ctx context.Context) error {
 	o := r.opts.Page
-	if !resource.FixtureURL(o.URL) {
+	if !o.allowsURL(o.URL) {
 		return resource.ErrDestination
 	}
 	r.page = pageState{url: o.URL, state: o.State, pending: make(map[int]pendingRequest), modules: make(map[string]*ekuma.Module)}
@@ -74,8 +95,82 @@ func (r *Runtime) installPage(ctx context.Context) error {
 		"write":           r.mutator(controlValue),
 		"setFlag":         r.mutator(controlFlag),
 		"selectedOptions": r.selectedOptions,
+		"localStorage":    storageHostBindings(o.LocalStorage),
+		"sessionStorage":  storageHostBindings(o.SessionStorage),
+		"getCookie": ekuma.Func(func(context.Context, ekuma.Value, []ekuma.Value) (any, error) {
+			if o.GetCookie == nil {
+				return "", nil
+			}
+			return o.GetCookie(), nil
+		}),
+		"setCookie": ekuma.Func(func(_ context.Context, _ ekuma.Value, a []ekuma.Value) (any, error) {
+			if o.SetCookie == nil || len(a) == 0 {
+				return ekuma.Undefined(), nil
+			}
+			_ = o.SetCookie(a[0].String())
+			return ekuma.Undefined(), nil
+		}),
 	})
 	return err
+}
+
+func storageHostBindings(backend StorageBackend) map[string]any {
+	return map[string]any{
+		"getItem": ekuma.Func(func(_ context.Context, _ ekuma.Value, a []ekuma.Value) (any, error) {
+			if backend == nil || len(a) == 0 {
+				return nil, nil
+			}
+			v, ok := backend.GetItem(a[0].String())
+			if !ok {
+				return nil, nil
+			}
+			return v, nil
+		}),
+		"setItem": ekuma.Func(func(_ context.Context, _ ekuma.Value, a []ekuma.Value) (any, error) {
+			if backend == nil || len(a) < 2 {
+				return ekuma.Undefined(), nil
+			}
+			if err := backend.SetItem(a[0].String(), a[1].String()); err != nil {
+				return nil, err
+			}
+			return ekuma.Undefined(), nil
+		}),
+		"removeItem": ekuma.Func(func(_ context.Context, _ ekuma.Value, a []ekuma.Value) (any, error) {
+			if backend == nil || len(a) == 0 {
+				return ekuma.Undefined(), nil
+			}
+			if err := backend.RemoveItem(a[0].String()); err != nil {
+				return nil, err
+			}
+			return ekuma.Undefined(), nil
+		}),
+		"clear": ekuma.Func(func(context.Context, ekuma.Value, []ekuma.Value) (any, error) {
+			if backend == nil {
+				return ekuma.Undefined(), nil
+			}
+			if err := backend.Clear(); err != nil {
+				return nil, err
+			}
+			return ekuma.Undefined(), nil
+		}),
+		"key": ekuma.Func(func(_ context.Context, _ ekuma.Value, a []ekuma.Value) (any, error) {
+			if backend == nil || len(a) == 0 {
+				return nil, nil
+			}
+			keys := backend.Keys()
+			idx := int(a[0].Int())
+			if idx < 0 || idx >= len(keys) {
+				return nil, nil
+			}
+			return keys[idx], nil
+		}),
+		"length": ekuma.Func(func(context.Context, ekuma.Value, []ekuma.Value) (any, error) {
+			if backend == nil {
+				return 0, nil
+			}
+			return len(backend.Keys()), nil
+		}),
+	}
 }
 
 func (r *Runtime) Pending() bool { return len(r.page.pending) > 0 }
@@ -193,7 +288,7 @@ func (r *Runtime) changeState(_ context.Context, _ ekuma.Value, a []ekuma.Value)
 		return nil, errors.New("history unavailable")
 	}
 	target, err := navigation.Resolve(r.page.url, a[0].String())
-	if err != nil || !resource.FixtureURL(target) {
+	if err != nil || !r.opts.Page.allowsURL(target) {
 		return nil, resource.ErrDestination
 	}
 	state := a[1].String()
@@ -208,7 +303,7 @@ func (r *Runtime) changeState(_ context.Context, _ ekuma.Value, a []ekuma.Value)
 }
 
 func (r *Runtime) SetLocation(ctx context.Context, u *url.URL, state string, pop bool) error {
-	if !resource.FixtureURL(u) {
+	if !r.opts.Page.allowsURL(u) {
 		return resource.ErrDestination
 	}
 	r.page.url, r.page.state = u, state

@@ -14,6 +14,7 @@ import (
 	"github.com/chinmay-sawant/own-browser/internal/render"
 	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"github.com/chinmay-sawant/own-browser/internal/script"
+	"github.com/chinmay-sawant/own-browser/internal/session"
 	"github.com/chinmay-sawant/ownframe"
 	"github.com/hajimehoshi/ebiten/v2"
 	xhtml "golang.org/x/net/html"
@@ -91,57 +92,59 @@ func (h *browserHost) handlers() ownframe.Handlers {
 }
 
 type browserHost struct {
+	*Tab
+	tabs             []*Tab
+	activeIdx        int
+	nextTabID        uint64
+	profile          *session.Profile
+	cache            *resource.HTTPCache
+	allowOrigin      func(*url.URL) bool
 	fixtureAssets    resource.AssetFetcher
 	fixtureTransport http.RoundTripper
-	live             *livePage
 	wake             func()
 	trust            script.TrustPolicy
 	ctx              context.Context
 	opts             RunOptions
 	page             *ownframe.Page
 	client           *resource.Client
-	history          navigation.History
 	results          chan result
 	assets           chan resource.Completion
-	addressText      string
-	message          string
-	bodyHTML         string
-	pageCSS          string
-	assetGen         uint64
-	assetCancel      context.CancelFunc
-	docAssets        *docAssets
 	assetDebounce    time.Duration
 }
 
 func newBrowserHost(ctx context.Context, opts RunOptions) *browserHost {
-	return &browserHost{
+	prof, _ := session.OpenProfile(session.ProfileConfig{ID: 1, Ephemeral: true})
+	h := &browserHost{
 		ctx:           ctx,
 		opts:          opts,
+		profile:       prof,
+		cache:         resource.NewHTTPCache(nil),
 		client:        resource.NewClient(),
-		results:       make(chan result, 2),
+		results:       make(chan result, 8),
 		assets:        make(chan resource.Completion, 64),
-		addressText:   homeURL,
 		assetDebounce: 300 * time.Millisecond,
 	}
+	first := h.allocTab(false)
+	h.tabs = []*Tab{first}
+	h.activeIdx = 0
+	h.Tab = first
+	return h
 }
 
 func (h *browserHost) close() {
-	h.disposeLive()
-	h.cancelAssets()
-	h.history.Stop()
+	for _, t := range h.tabs {
+		t.close(h.page, h.profile)
+	}
+	h.tabs = nil
+	if h.profile != nil {
+		_ = h.profile.Close()
+	}
 }
 
 func (h *browserHost) cancelAssets() {
-	if h.assetCancel != nil {
-		h.assetCancel()
-		h.assetCancel = nil
+	if h.Tab != nil {
+		h.Tab.cancelAssets(h.page)
 	}
-	if h.docAssets != nil && h.page != nil {
-		for src := range h.docAssets.images {
-			h.page.SetImage(src, nil)
-		}
-	}
-	h.docAssets = nil
 }
 
 func (h *browserHost) isDraggable(x, y int) bool {
@@ -175,21 +178,23 @@ func (h *browserHost) follow(href string) {
 }
 
 func (h *browserHost) open(u *url.URL, embedded, reload bool) {
-	h.message = ""
-	h.addressText = u.String()
+	tab := h.Tab
+	tab.blank = false
+	tab.message = ""
+	tab.addressText = u.String()
 	if h.page != nil {
-		h.page.Form().SetFormValue("ob-address", h.addressText)
+		h.page.Form().SetFormValue("ob-address", tab.addressText)
 	}
-	current, ok := h.history.Current()
+	current, ok := tab.history.Current()
 	samePage := ok && embedded == current.Embedded && navigation.SameDocument(u, current.URL)
 	if !reload && samePage && (u.Fragment != "" || current.URL.Fragment != "") {
-		entry, _ := h.history.Fragment(u, h.scrollY(), 0)
-		if h.live != nil {
-			h.live.runtime.SetLocation(h.ctx, u, entry.State, false)
+		entry, _ := tab.history.Fragment(u, h.scrollY(), 0)
+		if tab.live != nil {
+			tab.live.runtime.SetLocation(h.ctx, u, entry.State, false)
 		}
-		h.addressText = entry.URL.String()
+		tab.addressText = entry.URL.String()
 		if h.page != nil {
-			h.page.Form().SetFormValue("ob-address", h.addressText)
+			h.page.Form().SetFormValue("ob-address", tab.addressText)
 			if u.Fragment != "" {
 				if box, ok := h.page.BoxByID(u.Fragment); ok {
 					h.page.ScrollTo(0, max(0, int(box.Y)-84))
@@ -198,14 +203,15 @@ func (h *browserHost) open(u *url.URL, embedded, reload bool) {
 		}
 		return
 	}
-	ctx, id := h.history.Begin(h.ctx, reload)
+	ctx, id := tab.history.Begin(h.ctx, reload)
 	h.scheduleFrame()
 	client, results := h.client, h.results
 	wake := h.wake
+	tabID := tab.ID
 	go func() {
 		entry, disc, err := loadDocument(ctx, client, u, embedded)
 		select {
-		case results <- result{id: id, entry: entry, disc: disc, err: err, reload: reload}:
+		case results <- result{tabID: tabID, id: id, entry: entry, disc: disc, err: err, reload: reload}:
 			if wake != nil {
 				wake()
 			}
@@ -250,8 +256,18 @@ func (h *browserHost) onClick(ctx context.Context, box ownframe.Box) error {
 		h.syncChrome(ctx)
 	case "win-close":
 		h.page.Window().Close()
+	case "tab-new":
+		h.OpenNewTab(ctx)
 	default:
-		if idxStr, ok := strings.CutPrefix(box.Action, "bookmark:"); ok {
+		if idStr, ok := strings.CutPrefix(box.Action, "tab-select:"); ok {
+			if id, err := strconv.ParseUint(idStr, 10, 64); err == nil {
+				h.SwitchToTab(ctx, id)
+			}
+		} else if idStr, ok := strings.CutPrefix(box.Action, "tab-close:"); ok {
+			if id, err := strconv.ParseUint(idStr, 10, 64); err == nil {
+				h.CloseTab(ctx, id)
+			}
+		} else if idxStr, ok := strings.CutPrefix(box.Action, "bookmark:"); ok {
 			if idx, err := strconv.Atoi(idxStr); err == nil && idx >= 0 && idx < len(bookmarks) {
 				h.submit(bookmarks[idx].URL)
 			}
@@ -284,7 +300,7 @@ func (h *browserHost) onOpenLink(_ context.Context, target *url.URL) error {
 
 func (h *browserHost) onKeyDown(ctx context.Context, key string) error {
 	// OwnFrame prefixes arrow keys, but sends letter keys without modifiers.
-	if (key == "l" || key == "r") && (ebiten.IsKeyPressed(ebiten.KeyControl) || ebiten.IsKeyPressed(ebiten.KeyMeta)) {
+	if (key == "l" || key == "r" || key == "t" || key == "w") && (ebiten.IsKeyPressed(ebiten.KeyControl) || ebiten.IsKeyPressed(ebiten.KeyMeta)) {
 		key = "ctrl+" + key
 	}
 	switch key {
@@ -293,6 +309,14 @@ func (h *browserHost) onKeyDown(ctx context.Context, key string) error {
 			return err
 		}
 		return h.page.Edit().SelectAll(ctx)
+	case "ctrl+t", "meta+t":
+		h.OpenNewTab(ctx)
+	case "ctrl+w", "meta+w":
+		h.CloseActiveTab(ctx)
+	case "ctrl+tab", "ctrl+pagedown":
+		h.NextTab(ctx)
+	case "ctrl+shift+tab", "ctrl+pageup":
+		h.PrevTab(ctx)
 	case "alt+left", "alt+arrowleft":
 		h.move(ctx, -1)
 	case "alt+right", "alt+arrowright":
@@ -365,21 +389,50 @@ drainAssets:
 }
 
 func (h *browserHost) finish(ctx context.Context, res result) {
-	if !h.history.Accepts(res.id) {
+	tab := h.Tab
+	if res.tabID != 0 {
+		tab, _ = h.tabByID(res.tabID)
+		if tab == nil || tab.closed {
+			return
+		}
+	}
+	if tab == nil || !tab.history.Accepts(res.id) {
 		return
 	}
 	if res.err != nil {
-		h.history.Stop()
-		h.message = res.err.Error()
-		if cur, ok := h.history.Current(); ok {
-			h.addressText = cur.URL.String()
-			h.page.Form().SetFormValue("ob-address", h.addressText)
+		tab.history.Stop()
+		tab.message = res.err.Error()
+		if cur, ok := tab.history.Current(); ok {
+			tab.addressText = cur.URL.String()
+			if tab == h.Tab && h.page != nil {
+				h.page.Form().SetFormValue("ob-address", tab.addressText)
+			}
 		}
-		h.syncChrome(ctx)
+		if tab == h.Tab {
+			h.syncChrome(ctx)
+		}
 		return
 	}
-	if h.history.Commit(res.id, res.entry, h.scrollY()) {
-		h.showEntry(ctx, res.entry, res.disc)
+	prevScroll := tab.scrollY
+	if tab == h.Tab {
+		prevScroll = h.scrollY()
+	}
+	if tab.history.Commit(res.id, res.entry, prevScroll) {
+		if tab == h.Tab {
+			h.showEntry(ctx, res.entry, res.disc)
+		} else {
+			// Background tab finished loading: update its stored state without touching the active tab's surface.
+			tab.disposeLive()
+			tab.cancelAssets(nil)
+			tab.assetGen++
+			tab.message = ""
+			if res.entry.Status >= 400 {
+				tab.message = fmt.Sprintf("HTTP %d", res.entry.Status)
+			}
+			tab.addressText = res.entry.URL.String()
+			tab.bodyHTML, tab.pageCSS = splitHTMLBodyAndStyle(res.entry.HTML, res.entry.Base)
+			tab.scrollY = res.entry.Scroll
+		}
 	}
 }
 

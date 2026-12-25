@@ -35,9 +35,8 @@ type livePage struct {
 }
 
 func (h *browserHost) disposeLive() {
-	if h.live != nil {
-		h.live.runtime.Dispose()
-		h.live = nil
+	if h.Tab != nil {
+		h.Tab.disposeLive()
 	}
 }
 
@@ -67,9 +66,15 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 	}
 	p.width, p.height = h.page.Size()
 	p.x, p.y = h.page.Scroll().ScrollOffset()
+	localB, sessionB, getCookie, setCookie := h.storageForTab(h.Tab, entry.URL)
 	opts := script.Options{
 		Page: script.PageOptions{
 			URL: entry.URL, State: entry.State, Transport: p.transport, Wake: h.wake,
+			LocalStorage:   localB,
+			SessionStorage: sessionB,
+			GetCookie:      getCookie,
+			SetCookie:      setCookie,
+			AllowOrigin:    h.allowOrigin,
 			ChangeState: func(target *url.URL, state string, replace bool) error {
 				if h.live != p || !h.history.ChangeState(target, state, replace, h.scrollY()) {
 					return resource.ErrDestination
@@ -373,12 +378,13 @@ func (h *browserHost) submitLive(ctx context.Context, p *livePage, form, button 
 		return nil
 	}
 	// POST replies are data, never new capabilities to execute code.
+	tabID := h.Tab.ID
 	loadCtx, id := h.history.Begin(h.ctx, false)
 	h.scheduleFrame()
 	results, wake, transport := h.results, h.wake, p.transport
 	go func() {
 		resp, err := resource.FixtureRequest(loadCtx, transport, target, "POST", data, false)
-		res := result{id: id, err: err}
+		res := result{tabID: tabID, id: id, err: err}
 		if err == nil {
 			res.entry, res.disc, res.err = staticDocument(resp, true)
 		}

@@ -56,6 +56,22 @@
             go(delta) { host.go(Number(delta)); }
         })}
     });
+    const makeStorage = area => Object.freeze({
+        getItem(k) { const v = area.getItem(String(k)); return v === undefined || v === null ? null : String(v); },
+        setItem(k, v) { area.setItem(String(k), String(v)); },
+        removeItem(k) { area.removeItem(String(k)); },
+        clear() { area.clear(); },
+        key(i) { const v = area.key(Number(i)); return v === undefined || v === null ? null : String(v); },
+        get length() { return area.length(); }
+    });
+    Object.defineProperties(window, {
+        localStorage: {value: makeStorage(host.localStorage)},
+        sessionStorage: {value: makeStorage(host.sessionStorage)}
+    });
+    Object.defineProperty(document, "cookie", {
+        get() { return host.getCookie(); },
+        set(value) { host.setCookie(String(value)); }
+    });
     window.FormData = class FormData extends Params {
         constructor(form, submitter) { super(form === undefined ? [] : host.fields(form, submitter)); }
     };

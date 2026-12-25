@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WPT DOM Attributes and ClassList</title></head>
+<body>
+  <div id="box" data-state="init" class="alpha">Box</div>
+  <output id="status">pending</output>
+  <script>
+    const box = document.getElementById("box");
+    box.setAttribute("data-state", "ready");
+    box.classList.add("beta");
+    box.classList.toggle("alpha");
+    const ok = box.getAttribute("data-state") === "ready" &&
+      !box.classList.contains("alpha") &&
+      box.classList.contains("beta");
+    box.removeAttribute("data-state");
+    document.getElementById("status").textContent = (ok && !box.hasAttribute("data-state")) ? "PASS" : "FAIL";
+  </script>
+</body>
+</html>

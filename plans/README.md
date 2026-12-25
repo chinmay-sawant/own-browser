@@ -2,7 +2,7 @@
 
 > **Parent:** [Own Browser](https://github.com/chinmay-sawant/own-browser) · Root implementation plan
 >
-> **Status:** Phases 1–7 pass on Linux under Xvfb. See [first window evidence](01-first-window.md#observations), [navigation results](02-navigation.md#observations), [resource loading results](03-resources.md#observations) and [todo application results](07-todo-app.md#observations).
+> **Status:** Phases 1–8 pass on Linux under Xvfb; Phase 9 isolation/broker checks pass on Linux (independent security review and non-Linux hosts remain open); Phase 10 local compatibility harness passes (host reference-browser and native AT comparisons remain open). See [todo application results](07-todo-app.md#observations), [tabs and storage results](08-tabs-and-storage.md#observations), [isolation results](09-isolation.md#observations) and [compatibility results](10-compatibility.md#observations).
 >
 > **Estimated effort:** One experienced Go developer working full time could spend 2–4 weeks on the static reader and another 4–8 weeks reaching trusted interactive examples. Re-estimate after phases 1 and 4. Allow several more months for site compatibility and isolation. No date for general browsing.
 
@@ -14,7 +14,7 @@ The first useful result is a desktop window that opens a document, paints its te
 
 Each numbered file owns its tasks and evidence. This index tracks the route through them. Each phase includes Go practices for the work at hand. [Version notes](versions.md) record what upstream published. [Fixtures](fixtures.md) give exact inputs, expected pictures, traces and measurement commands. Paths and checks in open phases describe proposed work.
 
-The embedded examples pass [scripted text](04-ekuma.md#observations), [interaction](05-events.md#observations), [live DOM](06-live-dom.md#native-zoom-validation) and the [local todo application](07-todo-app.md#observations). Next is [tabs and storage](08-tabs-and-storage.md).
+The embedded examples pass [scripted text](04-ekuma.md#observations), [interaction](05-events.md#observations), [live DOM](06-live-dom.md#native-zoom-validation), the [local todo application](07-todo-app.md#observations) and [tabs and storage](08-tabs-and-storage.md#observations). [Isolation](09-isolation.md#observations) and [compatibility](10-compatibility.md#observations) suites pass on Linux; next is [preview release](11-release.md).
 
 ## Executive Summary
 

@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WPT DOM Nodes</title></head>
+<body>
+  <ul id="list"><li id="b">B</li></ul>
+  <output id="status">pending</output>
+  <script>
+    const list = document.getElementById("list");
+    const b = document.getElementById("b");
+    const a = document.createElement("li");
+    a.id = "a";
+    a.appendChild(document.createTextNode("A"));
+    list.insertBefore(a, b);
+    const c = document.createElement("li");
+    c.id = "c";
+    c.textContent = "C";
+    list.appendChild(c);
+    list.removeChild(b);
+    const ids = [];
+    for (let cur = list.firstChild; cur; cur = cur.nextSibling) {
+      if (cur.nodeType === 1) ids.push(cur.id + ":" + cur.textContent);
+    }
+    document.getElementById("status").textContent = ids.join(",") === "a:A,c:C" ? "PASS" : "FAIL:" + ids.join(",");
+  </script>
+</body>
+</html>
