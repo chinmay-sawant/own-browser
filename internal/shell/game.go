@@ -51,6 +51,8 @@ func Run(ctx context.Context) error {
 	}
 	defer r.cancelAssets()
 	defer r.history.Stop()
+	r.dev.startMonitor(ctx)
+	defer r.dev.stopMonitor()
 	g := &game{reader: r, font: face}
 	r.submit(homeURL)
 	ebiten.SetWindowTitle("Own Browser")

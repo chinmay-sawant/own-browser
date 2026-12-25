@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chinmay-sawant/ownframe"
@@ -19,7 +21,8 @@ import (
 )
 
 const (
-	devSampleInterval = 500 * time.Millisecond
+	devSampleInterval = 100 * time.Millisecond
+	devHistoryLen     = 60
 	devDockMaxWidth   = 340
 	devDockMinWidth   = 220
 	devDockPageMin    = 320
@@ -39,10 +42,26 @@ const (
 
 var devTabNames = [...]string{"Perf", "Assets", "Elements", "Ops"}
 
+type memSnapshot struct {
+	sampledAt  time.Time
+	heapAlloc  uint64
+	heapInuse  uint64
+	peakHeap   uint64
+	sys        uint64
+	rss        uint64
+	peakRSS    uint64
+	numGC      uint32
+	gcPauseNs  uint64
+	goroutines int
+	samples    uint64
+	history    [devHistoryLen]uint64
+	histCount  int
+	histPos    int
+}
+
 type devStats struct {
 	tab        devTab
 	scroll     int
-	lastSample time.Time
 	lastFrame  time.Time
 	frameRing  [60]time.Duration
 	framePos   int
@@ -51,12 +70,106 @@ type devStats struct {
 	frameP95   time.Duration
 	drawDur    time.Duration
 
-	heapAlloc  uint64
-	heapInuse  uint64
-	sys        uint64
-	rss        uint64
-	numGC      uint32
-	goroutines int
+	mu       sync.RWMutex
+	mem      memSnapshot
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	doneCh   chan struct{}
+}
+
+// startMonitor launches a dedicated background goroutine that samples Go heap,
+// GC pause time, goroutines, and process RSS at 10 Hz even while the UI thread
+// is busy in layout or rendering.
+func (d *devStats) startMonitor(ctx context.Context) {
+	d.mu.Lock()
+	if d.stopCh != nil {
+		d.mu.Unlock()
+		return
+	}
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	d.stopCh = stopCh
+	d.doneCh = doneCh
+	d.mu.Unlock()
+
+	d.sampleOnce(time.Now())
+	go func() {
+		defer close(doneCh)
+		ticker := time.NewTicker(devSampleInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			case now := <-ticker.C:
+				d.sampleOnce(now)
+			}
+		}
+	}()
+}
+
+func (d *devStats) stopMonitor() {
+	d.mu.RLock()
+	stopCh, doneCh := d.stopCh, d.doneCh
+	d.mu.RUnlock()
+	if stopCh == nil {
+		return
+	}
+	d.stopOnce.Do(func() { close(stopCh) })
+	<-doneCh
+}
+
+func (d *devStats) sampleOnce(now time.Time) {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	rss := readProcessRSS()
+	goroutines := runtime.NumGoroutine()
+
+	d.mu.Lock()
+	s := d.mem
+	s.sampledAt = now
+	s.heapAlloc = m.HeapAlloc
+	s.heapInuse = m.HeapInuse
+	if m.HeapAlloc > s.peakHeap {
+		s.peakHeap = m.HeapAlloc
+	}
+	s.sys = m.Sys
+	s.rss = rss
+	if rss > s.peakRSS {
+		s.peakRSS = rss
+	}
+	s.numGC = m.NumGC
+	s.gcPauseNs = m.PauseTotalNs
+	s.goroutines = goroutines
+	s.samples++
+	val := rss
+	if val == 0 {
+		val = m.HeapAlloc
+	}
+	s.history[s.histPos] = val
+	s.histPos = (s.histPos + 1) % devHistoryLen
+	if s.histCount < devHistoryLen {
+		s.histCount++
+	}
+	d.mem = s
+	d.mu.Unlock()
+}
+
+func (d *devStats) snapshot() memSnapshot {
+	d.mu.RLock()
+	s := d.mem
+	d.mu.RUnlock()
+	return s
+}
+
+func (d *devStats) sample(now time.Time) {
+	d.recordFrame(now)
+	d.computeFramePercentiles()
+	if d.snapshot().samples == 0 {
+		d.sampleOnce(now)
+	}
 }
 
 func devDockCalcWidth(winW int) int {
@@ -105,23 +218,6 @@ func (d *devStats) computeFramePercentiles() {
 		idx = len(buf) - 1
 	}
 	d.frameP95 = buf[idx]
-}
-
-func (d *devStats) sample(now time.Time) {
-	d.recordFrame(now)
-	if !d.lastSample.IsZero() && now.Sub(d.lastSample) < devSampleInterval {
-		return
-	}
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-	d.lastSample = now
-	d.heapAlloc = m.HeapAlloc
-	d.heapInuse = m.HeapInuse
-	d.sys = m.Sys
-	d.rss = readProcessRSS()
-	d.numGC = m.NumGC
-	d.goroutines = runtime.NumGoroutine()
-	d.computeFramePercentiles()
 }
 
 func readProcessRSS() uint64 {
@@ -253,17 +349,19 @@ func (r *reader) devToolsRows() []devRow {
 }
 
 func (r *reader) devPerfRows() []devRow {
+	mem := r.dev.snapshot()
 	rows := []devRow{
-		{text: "FRAME & RUNTIME", heading: true},
-		{text: fmt.Sprintf("FPS: %.1f   Goroutines: %d", ebiten.ActualFPS(), r.dev.goroutines)},
+		{text: "FRAME & RUNTIME (10Hz BG MONITOR)", heading: true},
+		{text: fmt.Sprintf("FPS: %.1f   Goroutines: %d   Samples: %d", ebiten.ActualFPS(), mem.goroutines, mem.samples)},
 		{text: fmt.Sprintf("Frame avg: %v   p95: %v", r.dev.frameAvg.Round(100*time.Microsecond), r.dev.frameP95.Round(100*time.Microsecond))},
 		{text: fmt.Sprintf("Draw replay: %v", r.dev.drawDur.Round(100*time.Microsecond))},
-		{text: "MEMORY", heading: true},
-		{text: fmt.Sprintf("HeapAlloc: %s   HeapInuse: %s", formatBytes(r.dev.heapAlloc), formatBytes(r.dev.heapInuse))},
-		{text: fmt.Sprintf("Sys: %s   GC cycles: %d", formatBytes(r.dev.sys), r.dev.numGC)},
+		{text: "MEMORY (LIVE + PEAK)", heading: true},
+		{text: fmt.Sprintf("Heap: %s (peak %s)", formatBytes(mem.heapAlloc), formatBytes(mem.peakHeap))},
+		{text: fmt.Sprintf("Inuse: %s   Sys: %s", formatBytes(mem.heapInuse), formatBytes(mem.sys))},
+		{text: fmt.Sprintf("GC cycles: %d   Pause: %v", mem.numGC, time.Duration(mem.gcPauseNs).Round(100*time.Microsecond))},
 	}
-	if r.dev.rss > 0 {
-		rows = append(rows, devRow{text: fmt.Sprintf("Process RSS: %s", formatBytes(r.dev.rss))})
+	if mem.rss > 0 {
+		rows = append(rows, devRow{text: fmt.Sprintf("RSS: %s (peak %s)", formatBytes(mem.rss), formatBytes(mem.peakRSS))})
 	}
 	if r.page != nil {
 		st := r.page.Probe().Stats()
@@ -481,7 +579,16 @@ func (g *game) drawDevTools(dst *ebiten.Image) {
 		padX = 10
 		padY = 8
 	)
-	body := image.Rect(dock.Min.X+padX, dock.Min.Y+devTabBarHeight+padY, dock.Max.X-padX, dock.Max.Y-padY)
+	bodyTop := dock.Min.Y + devTabBarHeight + padY
+	if g.dev.tab == devTabPerf {
+		const chartH = 44
+		chart := image.Rect(dock.Min.X+padX, bodyTop, dock.Max.X-padX, bodyTop+chartH)
+		if !chart.Empty() {
+			g.drawMemSparkline(dst, chart, g.dev.snapshot())
+			bodyTop = chart.Max.Y + 8
+		}
+	}
+	body := image.Rect(dock.Min.X+padX, bodyTop, dock.Max.X-padX, dock.Max.Y-padY)
 	if body.Empty() {
 		return
 	}
@@ -510,5 +617,44 @@ func (g *game) drawDevTools(dst *ebiten.Image) {
 			c = warnColor
 		}
 		g.label(clip, row.text, body.Min.X, y+2, size, c)
+	}
+}
+
+func (g *game) drawMemSparkline(dst *ebiten.Image, rect image.Rectangle, mem memSnapshot) {
+	bg := color.RGBA{15, 20, 26, 255}
+	borderCol := color.RGBA{50, 62, 76, 255}
+	barCol := color.RGBA{86, 182, 224, 255}
+	peakCol := color.RGBA{242, 139, 130, 255}
+
+	vector.FillRect(dst, float32(rect.Min.X), float32(rect.Min.Y), float32(rect.Dx()), float32(rect.Dy()), bg, false)
+	vector.StrokeRect(dst, float32(rect.Min.X), float32(rect.Min.Y), float32(rect.Dx()), float32(rect.Dy()), 1, borderCol, false)
+	if mem.histCount == 0 {
+		return
+	}
+	var maxVal uint64
+	for i := range mem.histCount {
+		idx := (mem.histPos - mem.histCount + i + devHistoryLen) % devHistoryLen
+		if mem.history[idx] > maxVal {
+			maxVal = mem.history[idx]
+		}
+	}
+	if maxVal == 0 {
+		return
+	}
+	innerW := float32(rect.Dx() - 4)
+	innerH := float32(rect.Dy() - 4)
+	barW := innerW / float32(devHistoryLen)
+	startSlot := devHistoryLen - mem.histCount
+	for i := range mem.histCount {
+		idx := (mem.histPos - mem.histCount + i + devHistoryLen) % devHistoryLen
+		v := mem.history[idx]
+		h := max(float32(1), innerH*float32(v)/float32(maxVal))
+		x := float32(rect.Min.X+2) + float32(startSlot+i)*barW
+		y := float32(rect.Max.Y-2) - h
+		c := barCol
+		if v == maxVal && mem.histCount > 1 {
+			c = peakCol
+		}
+		vector.FillRect(dst, x, y, max(float32(1), barW-1), h, c, false)
 	}
 }

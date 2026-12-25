@@ -497,3 +497,20 @@ func TestBookmarkClicks(t *testing.T) {
 		t.Fatalf("current URL changed from %s to %s", before.URL, after.URL)
 	}
 }
+
+func TestDevMonitorBackgroundSampling(t *testing.T) {
+	var d devStats
+	d.startMonitor(t.Context())
+	t.Cleanup(d.stopMonitor)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap := d.snapshot()
+		if snap.samples >= 3 && snap.peakHeap > 0 && snap.histCount >= 3 {
+			d.stopMonitor()
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("background dev monitor did not collect samples: %+v", d.snapshot())
+}
