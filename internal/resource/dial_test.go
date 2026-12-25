@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestAddressPolicy(t *testing.T) {
@@ -155,5 +156,42 @@ func TestUntrustedCertificate(t *testing.T) {
 	_, err := c.Load(t.Context(), target(t, "https://a.test"))
 	if !errors.Is(err, ErrTLS) {
 		t.Fatalf("certificate error = %v", err)
+	}
+}
+
+func TestHappyEyeballsFallback(t *testing.T) {
+	v6Canceled := make(chan struct{}, 1)
+	d := publicDialer{
+		fallbackDelay: 25 * time.Millisecond,
+		lookup: func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			return []netip.Addr{
+				netip.MustParseAddr("2606:4700:4700::1111"),
+				netip.MustParseAddr("8.8.8.8"),
+			}, nil
+		},
+		dial: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			if addr == "[2606:4700:4700::1111]:443" {
+				<-ctx.Done()
+				v6Canceled <- struct{}{}
+				return nil, ctx.Err()
+			}
+			conn, peer := net.Pipe()
+			t.Cleanup(func() { peer.Close() })
+			return testPeer{conn, &net.TCPAddr{IP: net.ParseIP("8.8.8.8"), Port: 443}}, nil
+		},
+	}
+	start := time.Now()
+	conn, err := d.connect(t.Context(), "tcp", "example.com:443")
+	if err != nil {
+		t.Fatalf("Happy Eyeballs fallback failed: %v", err)
+	}
+	defer conn.Close()
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Happy Eyeballs took too long: %v", elapsed)
+	}
+	select {
+	case <-v6Canceled:
+	case <-time.After(time.Second):
+		t.Fatal("losing IPv6 dial was not canceled after IPv4 won")
 	}
 }

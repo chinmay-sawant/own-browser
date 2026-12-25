@@ -125,6 +125,26 @@ func (r *reader) open(u *url.URL, embedded, reload bool) {
 	}()
 }
 
+func pageReady(p *ownframe.Page) bool {
+	if p == nil {
+		return false
+	}
+	return p.Probe().Display() != nil || p.Probe().Image() != nil
+}
+
+func pageHeight(p *ownframe.Page) int {
+	if p == nil {
+		return 0
+	}
+	if d := p.Probe().Display(); d != nil {
+		return d.Height
+	}
+	if img := p.Probe().Image(); img != nil {
+		return img.Bounds().Dy()
+	}
+	return 0
+}
+
 func preparePage(ctx context.Context, html string, w, h int, devTools bool) (*ownframe.Page, string, error) {
 	var opts []ownframe.Option
 	if devTools {
@@ -137,7 +157,7 @@ func preparePage(ctx context.Context, html string, w, h int, devTools bool) (*ow
 		}
 		return nil, err.Error(), errors.New("cannot lay out this page")
 	}
-	if page.Probe().Display() == nil {
+	if !pageReady(page) {
 		return nil, "renderer produced nil display", errors.New("page needs unsupported rendering features")
 	}
 	return page, "", nil
@@ -272,11 +292,11 @@ func (r *reader) setScroll(y int) {
 	if r.page == nil {
 		return
 	}
-	d := r.page.Probe().Display()
-	if d == nil {
+	docH := pageHeight(r.page)
+	if docH <= 0 {
 		return
 	}
-	y = max(0, min(y, d.Height-r.height))
+	y = max(0, min(y, docH-r.height))
 	if y != r.scroll {
 		r.scroll = y
 		r.dirty = true

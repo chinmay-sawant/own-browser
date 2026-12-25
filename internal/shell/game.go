@@ -21,10 +21,12 @@ const barHeight = 108
 
 type game struct {
 	*reader
-	renderer    replay.Renderer
-	lastDisplay *ownframe.Display
-	viewport    *ebiten.Image
-	font        *text.GoTextFaceSource
+	renderer     replay.Renderer
+	lastDisplay  *ownframe.Display
+	lastFallback image.Image
+	fallbackTex  *ebiten.Image
+	viewport     *ebiten.Image
+	font         *text.GoTextFaceSource
 }
 
 // RunOptions configures the desktop browser window.
@@ -124,7 +126,9 @@ func (g *game) Update() error {
 func (g *game) Draw(screen *ebiten.Image) {
 	screen.Fill(color.White)
 	if g.page != nil {
-		if d := g.page.Probe().Display(); d != nil {
+		d := g.page.Probe().Display()
+		fb := g.page.Probe().Image()
+		if d != nil || fb != nil {
 			size := image.Pt(g.width, g.height)
 			if g.viewport == nil || g.viewport.Bounds().Size() != size {
 				if g.viewport != nil {
@@ -133,19 +137,45 @@ func (g *game) Draw(screen *ebiten.Image) {
 				g.viewport = ebiten.NewImage(size.X, size.Y)
 				g.dirty = true
 			}
-			if g.lastDisplay != d {
-				if g.lastDisplay != nil {
-					g.renderer.EvictDisplay(g.lastDisplay)
+			docH := pageHeight(g.page)
+			if d != nil {
+				if g.lastDisplay != d {
+					if g.lastDisplay != nil {
+						g.renderer.EvictDisplay(g.lastDisplay)
+					}
+					g.lastDisplay = d
 				}
-				g.lastDisplay = d
-			}
-			if g.dirty {
-				start := time.Now()
-				g.viewport.Fill(color.White)
-				g.renderer.DrawUnfixed(g.viewport, d, 0, -float64(g.scroll))
-				g.renderer.DrawFixed(g.viewport, d)
-				g.dev.drawDur = time.Since(start)
-				g.dirty = false
+				if g.fallbackTex != nil {
+					g.fallbackTex.Deallocate()
+					g.fallbackTex = nil
+					g.lastFallback = nil
+				}
+				if g.dirty {
+					start := time.Now()
+					g.viewport.Fill(color.White)
+					g.renderer.DrawUnfixed(g.viewport, d, 0, -float64(g.scroll))
+					g.renderer.DrawFixed(g.viewport, d)
+					g.dev.drawDur = time.Since(start)
+					g.dirty = false
+				}
+			} else if fb != nil {
+				if g.lastFallback != fb {
+					if g.fallbackTex != nil {
+						g.fallbackTex.Deallocate()
+					}
+					g.fallbackTex = ebiten.NewImageFromImage(fb)
+					g.lastFallback = fb
+					g.dirty = true
+				}
+				if g.dirty {
+					start := time.Now()
+					g.viewport.Fill(color.White)
+					var fbOp ebiten.DrawImageOptions
+					fbOp.GeoM.Translate(0, -float64(g.scroll))
+					g.viewport.DrawImage(g.fallbackTex, &fbOp)
+					g.dev.drawDur = time.Since(start)
+					g.dirty = false
+				}
 			}
 			var op ebiten.DrawImageOptions
 			op.GeoM.Translate(0, barHeight)
@@ -156,9 +186,9 @@ func (g *game) Draw(screen *ebiten.Image) {
 					vector.StrokeRect(screen, float32(b.Min.X), float32(b.Min.Y+barHeight), float32(b.Dx()), float32(b.Dy()), 2, accent, true)
 				}
 			}
-			if d.Height > g.height {
-				thumb := max(20, g.height*g.height/d.Height)
-				top := barHeight + g.scroll*(g.height-thumb)/(d.Height-g.height)
+			if docH > g.height {
+				thumb := max(20, g.height*g.height/docH)
+				top := barHeight + g.scroll*(g.height-thumb)/(docH-g.height)
 				vector.FillRect(screen, float32(g.width-6), float32(top), 5, float32(thumb), muted, false)
 			}
 		}

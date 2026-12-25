@@ -262,7 +262,7 @@ func (r *reader) drainAssets() bool {
 					continue
 				}
 				r.docAssets.layoutBusy = false
-				if lr.err == nil && lr.page != nil && lr.page.Probe().Display() != nil {
+				if lr.err == nil && pageReady(lr.page) {
 					r.page = lr.page
 					r.docAssets.lastGoodHTML = lr.html
 					r.lastLayoutErr = ""
@@ -333,7 +333,7 @@ done:
 	if needHTMLReload {
 		html := r.docAssets.currentHTML()
 		if len(html) <= ownframe.MaxSourceSize {
-			if err := render.UpdateDocument(r.ctx, r.page, html); err == nil && r.page.Probe().Display() != nil {
+			if err := render.UpdateDocument(r.ctx, r.page, html); err == nil && pageReady(r.page) {
 				r.docAssets.lastGoodHTML = html
 				r.lastLayoutErr = ""
 				r.refreshPageLayout()
@@ -341,7 +341,7 @@ done:
 				if err != nil {
 					r.lastLayoutErr = err.Error()
 				}
-				if r.page.Probe().Display() == nil && r.docAssets.lastGoodHTML != "" {
+				if !pageReady(r.page) && r.docAssets.lastGoodHTML != "" {
 					// Restore the last valid display if a stylesheet update invalidated it.
 					_ = render.UpdateDocument(r.ctx, r.page, r.docAssets.lastGoodHTML)
 					r.refreshPageLayout()
@@ -351,7 +351,7 @@ done:
 			r.lastLayoutErr = "assembled HTML + CSS exceeds renderer source limit"
 		}
 	} else if needRedraw {
-		if err := r.page.Redraw(r.ctx); err == nil && r.page.Probe().Display() != nil {
+		if err := r.page.Redraw(r.ctx); err == nil && pageReady(r.page) {
 			r.refreshPageLayout()
 		} else if err != nil {
 			r.lastLayoutErr = err.Error()
@@ -398,7 +398,7 @@ func (r *reader) startAsyncAssetLayout() {
 }
 
 func (r *reader) refreshPageLayout() {
-	if r.page == nil || r.page.Probe().Display() == nil {
+	if !pageReady(r.page) {
 		return
 	}
 	r.links, r.fixedFills = targets(r.page)
