@@ -12,6 +12,14 @@ import (
 	"time"
 
 	"github.com/chinmay-sawant/own-browser/internal/policy"
+	"golang.org/x/net/publicsuffix"
+)
+
+// Limits on what one site, and all sites together, may keep.
+const (
+	maxCookieBytes      = 4096
+	maxCookiesPerDomain = 50
+	maxCookies          = 3000
 )
 
 // ErrCookieRejected is returned when a cookie violates scoping or security rules.
@@ -103,6 +111,9 @@ func (j *CookieJar) storeLocked(reqURL *url.URL, raw string, fromScript bool, no
 	if name == "" || strings.ContainsAny(name, " \t\r\n;,") {
 		return ErrCookieRejected
 	}
+	if len(name)+len(value) > maxCookieBytes {
+		return ErrCookieRejected
+	}
 
 	c := StoredCookie{
 		Name:           name,
@@ -134,6 +145,14 @@ func (j *CookieJar) storeLocked(reqURL *url.URL, raw string, fromScript bool, no
 			dom := strings.ToLower(strings.TrimPrefix(v, "."))
 			if !validCookieDomain(reqHost, dom) {
 				return ErrCookieRejected
+			}
+			// A shared suffix such as co.uk may only name the host itself, and
+			// then the cookie stays on that host.
+			if isPublicSuffix(dom) {
+				if dom != reqHost {
+					return ErrCookieRejected
+				}
+				continue
 			}
 			c.Domain = dom
 			c.HostOnly = false
@@ -209,7 +228,39 @@ func (j *CookieJar) storeLocked(reqURL *url.URL, raw string, fromScript bool, no
 		return nil
 	}
 	j.cookies[key] = c
+	j.evictLocked(c.Domain)
 	return nil
+}
+
+// evictLocked drops the least recently used cookies beyond the limits.
+func (j *CookieJar) evictLocked(domain string) {
+	inDomain := 0
+	for k := range j.cookies {
+		if k.domain == domain {
+			inDomain++
+		}
+	}
+	for inDomain > maxCookiesPerDomain || len(j.cookies) > maxCookies {
+		var oldest cookieKey
+		var when time.Time
+		for k, c := range j.cookies {
+			if inDomain > maxCookiesPerDomain && k.domain != domain {
+				continue
+			}
+			if when.IsZero() || c.LastAccessTime.Before(when) {
+				oldest, when = k, c.LastAccessTime
+			}
+		}
+		delete(j.cookies, oldest)
+		if oldest.domain == domain {
+			inDomain--
+		}
+	}
+}
+
+func isPublicSuffix(domain string) bool {
+	suffix, _ := publicsuffix.PublicSuffix(domain)
+	return suffix == domain
 }
 
 // CookiesForRequest returns cookies visible on an HTTP request (including HttpOnly).
@@ -506,11 +557,10 @@ func registrableSite(host string) string {
 	if _, err := netip.ParseAddr(host); err == nil {
 		return host
 	}
-	labels := strings.Split(host, ".")
-	if len(labels) <= 2 {
-		return host
+	if site, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
+		return site
 	}
-	return labels[len(labels)-2] + "." + labels[len(labels)-1]
+	return host
 }
 
 func parseCookieTime(raw string) (time.Time, error) {

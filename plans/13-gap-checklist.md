@@ -10,8 +10,10 @@ What the audit of 2026-12-26 found missing or not connected. Numbers in brackets
 - [x] Read `<meta charset>` for pages that aren't UTF-8
 
 ### Phase B: make websites usable
-- [ ] Send and save cookies [25]
-- [ ] Keep form controls; dropdowns, checkboxes, submit, upload, validation [48-52]
+- [x] Send and keep cookies while the browser is open [25]
+- [ ] Save cookies to disk so logins survive a restart
+- [x] Text fields, dropdowns, checkboxes, radios and GET/POST submit [48-50]
+- [ ] File upload and input validation [51, 52]
 - [ ] Open images, PDFs, text files and downloads safely [29, 30, 45]
 - [ ] New-tab links, Ctrl/middle click, `mailto:` [31, 32, 35]
 - [ ] Test link clicks in sticky headers and fix if they miss

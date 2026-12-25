@@ -70,10 +70,15 @@ func staticDocument(resp resource.Response, embedded bool) (navigation.Entry, re
 	}
 	entry := navigation.Entry{URL: resp.URL, Status: resp.Status, Embedded: embedded}
 	resolvePictureSources(doc)
-	stripActive(doc, &entry)
+	var forms pageForms
+	if !embedded {
+		forms = markForms(doc)
+	}
+	stripActive(doc, &entry, forms.keep)
 	if entry.Base == nil {
 		entry.Base = entry.URL
 	}
+	entry.Forms = forms.resolve(entry.Base, entry.URL)
 	if entry.Title == "" && entry.URL != nil {
 		entry.Title = entry.URL.Host
 	}
@@ -166,10 +171,21 @@ func sanitizeStyleText(css string) string {
 	}
 }
 
-func stripActive(parent *html.Node, entry *navigation.Entry) {
+func stripActive(parent *html.Node, entry *navigation.Entry, keep map[*html.Node]bool) {
 	for n := parent.FirstChild; n != nil; {
 		next := n.NextSibling
 		if n.Type == html.ElementNode {
+			// Ids starting "ob-" belong to the browser's own controls.
+			for i, a := range n.Attr {
+				if a.Key == "id" && strings.HasPrefix(a.Val, "ob-") {
+					n.Attr[i].Val = "page-" + a.Val
+				}
+			}
+			if n.Data == "input" && keep[n] {
+				keepInput(n)
+				n = next
+				continue
+			}
 			if n.Data == "input" && showPlaceholder(n) {
 				n = next
 				continue
@@ -259,7 +275,7 @@ func stripActive(parent *html.Node, entry *navigation.Entry) {
 					}
 				}
 				n.Attr = kept
-				stripActive(n, entry)
+				stripActive(n, entry, keep)
 				n = next
 				continue
 			}
@@ -285,7 +301,7 @@ func stripActive(parent *html.Node, entry *navigation.Entry) {
 				kept = append(kept, a)
 			}
 			n.Attr = kept
-			stripActive(n, entry)
+			stripActive(n, entry, keep)
 		}
 		n = next
 	}
@@ -307,6 +323,21 @@ func keepDataAttr(a html.Attribute) bool {
 		}
 	}
 	return true
+}
+
+// keepInput reduces a form's input to the attributes the renderer needs.
+func keepInput(n *html.Node) {
+	kept := n.Attr[:0]
+	for _, a := range n.Attr {
+		switch a.Key {
+		case "id", "class", "type", "name", "value", "checked", "disabled", "placeholder", "maxlength", "size":
+			kept = append(kept, a)
+		case "style":
+			a.Val = sanitizeInlineStyle(a.Val)
+			kept = append(kept, a)
+		}
+	}
+	n.Attr = kept
 }
 
 // showPlaceholder turns a text input into an inert span carrying its

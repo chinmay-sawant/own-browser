@@ -100,6 +100,10 @@ func redirect(req *http.Request, via []*http.Request) error {
 	if via[len(via)-1].URL.Scheme == "https" && u.Scheme == "http" {
 		return ErrDowngrade
 	}
+	// A redirect that repeats a form's body must stay with the same site.
+	if req.Method == http.MethodPost && u.Host != via[0].URL.Host {
+		return ErrDestination
+	}
 	req.URL = u
 	req.Header.Del("Referer")
 	return nil
@@ -114,7 +118,7 @@ func (c *Client) Load(ctx context.Context, target *url.URL) (Response, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := pageRequest(ctx, u)
 	if err != nil {
 		return Response{}, ErrAddress
 	}

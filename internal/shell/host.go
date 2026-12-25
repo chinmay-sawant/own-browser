@@ -107,9 +107,13 @@ type browserHost struct {
 	opts             RunOptions
 	page             *ownframe.Page
 	client           *resource.Client
-	results          chan result
-	assets           chan resource.Completion
-	assetDebounce    time.Duration
+	// initiator is the page whose link is being followed, if any.
+	initiator *url.URL
+	// post is the body of the form being submitted, if it uses POST.
+	post          *string
+	results       chan result
+	assets        chan resource.Completion
+	assetDebounce time.Duration
 }
 
 func newBrowserHost(ctx context.Context, opts RunOptions) *browserHost {
@@ -123,6 +127,9 @@ func newBrowserHost(ctx context.Context, opts RunOptions) *browserHost {
 		results:       make(chan result, 8),
 		assets:        make(chan resource.Completion, 64),
 		assetDebounce: 300 * time.Millisecond,
+	}
+	if prof != nil && prof.Cookies != nil {
+		h.client.UseCookies(prof.Cookies)
 	}
 	first := h.allocTab(false)
 	h.tabs = []*Tab{first}
@@ -174,7 +181,9 @@ func (h *browserHost) follow(href string) {
 		h.syncChrome(h.ctx)
 		return
 	}
+	h.initiator = current.URL
 	h.open(u, current.Embedded && demoURL(u), false)
+	h.initiator = nil
 }
 
 func (h *browserHost) open(u *url.URL, embedded, reload bool) {
@@ -187,7 +196,7 @@ func (h *browserHost) open(u *url.URL, embedded, reload bool) {
 	}
 	current, ok := tab.history.Current()
 	samePage := ok && embedded == current.Embedded && navigation.SameDocument(u, current.URL)
-	if !reload && samePage && (u.Fragment != "" || current.URL.Fragment != "") {
+	if h.post == nil && !reload && samePage && (u.Fragment != "" || current.URL.Fragment != "") {
 		entry, _ := tab.history.Fragment(u, h.scrollY(), 0)
 		if tab.live != nil {
 			tab.live.runtime.SetLocation(h.ctx, u, entry.State, false)
@@ -204,6 +213,11 @@ func (h *browserHost) open(u *url.URL, embedded, reload bool) {
 		return
 	}
 	ctx, id := tab.history.Begin(h.ctx, reload)
+	ctx = resource.WithSite(ctx, h.initiator, true)
+	if h.post != nil {
+		ctx = resource.WithForm(ctx, *h.post, h.initiator)
+	}
+	h.initiator = nil
 	h.scheduleFrame()
 	client, results := h.client, h.results
 	wake := h.wake
@@ -267,6 +281,10 @@ func (h *browserHost) onClick(ctx context.Context, box ownframe.Box) error {
 			if id, err := strconv.ParseUint(idStr, 10, 64); err == nil {
 				h.CloseTab(ctx, id)
 			}
+		} else if current, ok := h.history.Current(); ok && box.Action == "" {
+			if form, field, ok := formAt(current.Forms, box.ID); ok && field.Type == "submit" && !field.Disabled {
+				h.submitForm(ctx, form, field.ID)
+			}
 		} else if idxStr, ok := strings.CutPrefix(box.Action, "bookmark:"); ok {
 			if idx, err := strconv.Atoi(idxStr); err == nil && idx >= 0 && idx < len(bookmarks) {
 				h.submit(bookmarks[idx].URL)
@@ -282,6 +300,18 @@ func (h *browserHost) onSubmit(ctx context.Context) error {
 		if n != nil && n.Tag() == "input" && !p.runtime.Disposed() {
 			if form := n.Form(); form != nil {
 				return h.submitLive(ctx, p, form, form.DefaultSubmitter())
+			}
+		}
+		return nil
+	}
+	if id := h.page.Form().FocusID(); id != "ob-address" {
+		// Enter in a page field submits that field's form.
+		if current, ok := h.history.Current(); ok {
+			if form, field, ok := formAt(current.Forms, id); ok && field.Type != "textarea" {
+				if field.Type != "submit" {
+					id = defaultSubmitter(form)
+				}
+				h.submitForm(ctx, form, id)
 			}
 		}
 		return nil
@@ -470,6 +500,9 @@ func (h *browserHost) startHostAssets(entry navigation.Entry, disc resource.Disc
 	}
 	if fetcher == nil || entry.URL == nil {
 		return
+	}
+	if !entry.Embedded {
+		fetcher = resource.SiteFetcher(fetcher, entry.URL)
 	}
 	hasExternal := false
 	for _, s := range disc.Stylesheets {

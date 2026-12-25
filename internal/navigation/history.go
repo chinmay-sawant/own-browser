@@ -18,6 +18,21 @@ type Entry struct {
 	Fixture     browser.ScriptFixture
 	DocumentID  uint64
 	State       string
+	// Forms describes the page's forms, which the shell submits itself.
+	Forms []Form
+}
+
+// Form is one form of a static page.
+type Form struct {
+	Action *url.URL
+	Method string // "get" or "post"
+	Fields []FormField
+}
+
+// FormField is one control of a form. ID names the control on the page.
+type FormField struct {
+	ID, Name, Type, Value string
+	Checked, Disabled     bool
 }
 
 // The shell and loaders may edit their URL copies without rewriting history.
