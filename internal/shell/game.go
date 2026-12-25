@@ -25,7 +25,6 @@ type game struct {
 	lastDisplay *ownframe.Display
 	viewport    *ebiten.Image
 	font        *text.GoTextFaceSource
-	dev         devStats
 }
 
 // Run keeps the browser controls outside the page's paint and input bounds.
@@ -34,10 +33,15 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	const (
+		initWinW = 1280
+		initH    = 720
+	)
 	r := &reader{
 		ctx:      ctx,
-		width:    960,
-		height:   640,
+		winWidth: initWinW,
+		width:    initWinW - devDockCalcWidth(initWinW),
+		height:   initH,
 		focused:  -1,
 		devTools: true,
 		client:   resource.NewClient(),
@@ -51,13 +55,15 @@ func Run(ctx context.Context) error {
 	ebiten.SetWindowTitle("Own Browser")
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	ebiten.SetWindowSizeLimits(420, 250, -1, -1)
-	ebiten.SetWindowSize(r.width, r.height+barHeight)
+	ebiten.SetWindowSize(r.winWidth, r.height+barHeight)
 	return ebiten.RunGame(g)
 }
 
 func (g *game) Layout(w, h int) (int, int) {
-	g.resize(max(1, w), max(1, h-barHeight))
-	return g.width, g.height + barHeight
+	g.winWidth = max(1, w)
+	pageW := max(1, g.winWidth-g.dockWidth())
+	g.resize(pageW, max(1, h-barHeight))
+	return g.winWidth, g.height + barHeight
 }
 
 func (g *game) Update() error {
@@ -70,12 +76,17 @@ func (g *game) Update() error {
 		g.click(x, y)
 	}
 	if _, dy := ebiten.Wheel(); y >= barHeight && dy != 0 {
-		g.setScroll(g.scroll - int(dy*48))
+		if dock := g.devDockRect(); !dock.Empty() && image.Pt(x, y).In(dock) {
+			g.dev.scroll = max(0, g.dev.scroll-int(dy*36))
+		} else {
+			g.setScroll(g.scroll - int(dy*48))
+		}
 	}
+	cw := g.chromeWidth()
 	cursor := ebiten.CursorShapeDefault
-	if a := toolbarButton(x, y, g.width); a == address {
+	if a := toolbarButton(x, y, cw); a == address {
 		cursor = ebiten.CursorShapeText
-	} else if a != none || hitDevButton(x, y, g.width) || bookmarkAt(x, y, g.width) >= 0 || g.linkAt(image.Pt(x, y-barHeight)) >= 0 {
+	} else if a != none || hitDevButton(x, y, cw) || bookmarkAt(x, y, cw) >= 0 || g.devTabAt(x, y) >= 0 || g.linkAt(image.Pt(x, y-barHeight)) >= 0 {
 		cursor = ebiten.CursorShapePointer
 	}
 	ebiten.SetCursorShape(cursor)
@@ -110,9 +121,11 @@ func (g *game) Draw(screen *ebiten.Image) {
 				g.lastDisplay = d
 			}
 			if g.dirty {
+				start := time.Now()
 				g.viewport.Fill(color.White)
 				g.renderer.DrawUnfixed(g.viewport, d, 0, -float64(g.scroll))
 				g.renderer.DrawFixed(g.viewport, d)
+				g.dev.drawDur = time.Since(start)
 				g.dirty = false
 			}
 			var op ebiten.DrawImageOptions

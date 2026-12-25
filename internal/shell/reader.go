@@ -37,6 +37,7 @@ type reader struct {
 	assets                chan resource.Completion
 	history               navigation.History
 	page                  *ownframe.Page
+	winWidth              int
 	width, height, scroll int
 	links                 []link
 	fixedFills            []image.Rectangle
@@ -45,6 +46,7 @@ type reader struct {
 	address               editor
 	dirty                 bool
 	devTools              bool
+	dev                   devStats
 
 	assetGen    uint64
 	assetCancel context.CancelFunc

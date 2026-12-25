@@ -262,16 +262,20 @@ func (r *reader) command(a action) {
 }
 
 func (r *reader) click(x, y int) {
+	cw := r.chromeWidth()
 	if y < barHeight {
-		if hitDevButton(x, y, r.width) {
+		if hitDevButton(x, y, cw) {
 			r.toggleDevTools()
 			return
 		}
-		if i := bookmarkAt(x, y, r.width); i >= 0 {
+		if i := bookmarkAt(x, y, cw); i >= 0 {
 			r.submit(bookmarks[i].URL)
 			return
 		}
-		r.command(toolbarButton(x, y, r.width))
+		r.command(toolbarButton(x, y, cw))
+		return
+	}
+	if r.clickDevTools(x, y) {
 		return
 	}
 	r.blur()

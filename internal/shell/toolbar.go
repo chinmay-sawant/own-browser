@@ -96,7 +96,7 @@ func arrow(dst *ebiten.Image, x, y, dir float32, c color.Color) {
 }
 
 func (g *game) toolbar(dst *ebiten.Image) {
-	w := g.width
+	w := g.chromeWidth()
 	vector.FillRect(dst, 0, 0, float32(w), barHeight, frame, false)
 	vector.FillRect(dst, 0, barHeight-1, float32(w), 1, border, false)
 	mx, my := ebiten.CursorPosition()
@@ -208,7 +208,7 @@ func (g *game) toolbar(dst *ebiten.Image) {
 
 func (g *game) drawAddress(dst *ebiten.Image) {
 	e := g.address
-	box := image.Rect(178, 12, g.width-54, 40)
+	box := image.Rect(178, 12, g.chromeWidth()-54, 40)
 	field := dst.SubImage(box).(*ebiten.Image)
 	x := box.Min.X
 	face := &text.GoTextFace{Source: g.font, Size: 15}

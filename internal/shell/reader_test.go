@@ -445,7 +445,8 @@ func TestBookmarkClicks(t *testing.T) {
 		t.Fatalf("unexpected current entry after Demo bookmark: %+v", e)
 	}
 
-	// Clicking the Dev button toggles developer options without navigating.
+	// Clicking the Dev button toggles the docked DevTools sidebar without navigating.
+	r.winWidth = width
 	devRect := devButtonRect(width)
 	if r.devTools {
 		t.Fatal("expected devTools off by default in unit reader")
@@ -457,15 +458,28 @@ func TestBookmarkClicks(t *testing.T) {
 	if r.history.Pending() {
 		t.Fatal("clicking Dev button triggered navigation")
 	}
-	g := &game{reader: r}
-	g.dev.sample(time.Now())
-	lines := g.devToolsLines()
-	if len(lines) < 4 || !strings.Contains(lines[1], "Mem  Heap") || !strings.Contains(lines[2], "Perf Redraw") {
-		t.Fatalf("unexpected devToolsLines: %v", lines)
+	if dock := r.devDockRect(); dock.Empty() || r.width != width-dock.Dx() {
+		t.Fatalf("unexpected dock=%v pageWidth=%d winWidth=%d", dock, r.width, r.winWidth)
+	}
+	r.dev.sample(time.Now())
+	rows := r.devToolsRows()
+	if len(rows) < 6 {
+		t.Fatalf("expected perf rows, got %d", len(rows))
+	}
+	// Click each DevTools tab in the docked sidebar.
+	tabRects := r.devTabRects()
+	for i, tr := range tabRects {
+		r.click(tr.Min.X+tr.Dx()/2, tr.Min.Y+tr.Dy()/2)
+		if r.dev.tab != devTab(i) {
+			t.Fatalf("clicking tab %d selected %d", i, r.dev.tab)
+		}
+		if len(r.devToolsRows()) == 0 {
+			t.Fatalf("tab %d returned zero rows", i)
+		}
 	}
 	r.click(devRect.Min.X+devRect.Dx()/2, devRect.Min.Y+devRect.Dy()/2)
-	if r.devTools {
-		t.Fatal("second click on Dev button did not disable devTools")
+	if r.devTools || r.width != width {
+		t.Fatalf("second click on Dev button did not restore page width: devTools=%v width=%d", r.devTools, r.width)
 	}
 
 	// Clicking below the bookmark bar (in status row or viewport) must not trigger a bookmark.
