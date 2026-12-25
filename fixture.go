@@ -4,10 +4,13 @@ package browser
 import (
 	"embed"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
+	"strings"
 )
 
-//go:embed testdata/site/*.html
+//go:embed testdata/site/*.html testdata/site/app.js
 var site embed.FS
 
 // StartPage returns the bundled HTML without reading the working directory.
@@ -48,6 +51,8 @@ func LoadChapter(path string) (string, ScriptFixture, error) {
 		name = "chapter"
 	case "/notes/index.html":
 		name = "notes"
+	case "/todo/":
+		name, interactive = "todo", true
 	case "/d1", "/d2", "/e", "/events":
 		name, interactive = path[1:], true
 	default:
@@ -60,4 +65,26 @@ func LoadChapter(path string) (string, ScriptFixture, error) {
 		f.source = source
 	}
 	return source, f, err
+}
+
+// RoundTrip is the entire offline resource origin. It never falls back to HTTP.
+func (f ScriptFixture) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !f.Trusted() || req.URL.Scheme != "https" || req.URL.Host != "a.test" {
+		return nil, fs.ErrPermission
+	}
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	status, mime, body := http.StatusNotFound, "text/plain", "Not found"
+	switch req.URL.Path {
+	case "/todo/app.js":
+		src, err := site.ReadFile("testdata/site/app.js")
+		if err != nil {
+			return nil, err
+		}
+		status, mime, body = 200, "text/javascript", string(src)
+	case "/api/items":
+		status, mime, body = 200, "application/json", `["Read"]`
+	}
+	return &http.Response{Request: req, StatusCode: status, Header: http.Header{"Content-Type": {mime}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 }

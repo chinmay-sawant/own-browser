@@ -3,21 +3,27 @@ package shell
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/chinmay-sawant/own-browser/internal/document"
 	"github.com/chinmay-sawant/own-browser/internal/loop"
 	"github.com/chinmay-sawant/own-browser/internal/navigation"
 	"github.com/chinmay-sawant/own-browser/internal/render"
+	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"github.com/chinmay-sawant/own-browser/internal/script"
 	"github.com/chinmay-sawant/ownframe"
 )
 
 // livePage is owned by the desktop event loop, including VM entry and layout.
-// History retains only the fixture bytes. Reload and traversal get a new VM.
+// Same-document traversal keeps the VM. Reload and document changes replace it.
 type livePage struct {
 	runtime             *script.Runtime
+	transport           http.RoundTripper
+	chromeDirty         bool
+	traversal           []int
 	view                *render.LiveView
 	base                *url.URL
 	focus               *document.Node
@@ -48,9 +54,12 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 	if len(scripts) == 0 {
 		return nil
 	}
-	p := &livePage{base: entry.Base}
+	p := &livePage{base: entry.Base, transport: h.fixtureTransport}
+	if p.transport == nil {
+		p.transport = entry.Fixture
+	}
 	p.view = render.NewLiveView(h.page, doc, func(source string) string {
-		body, css := splitHTMLBodyAndStyle(source, entry.Base)
+		body, css := splitHTMLBodyAndStyle(source, p.base)
 		return h.composeHTML(body, css)
 	})
 	if _, err := p.view.Sync(ctx); err != nil {
@@ -59,6 +68,23 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 	p.width, p.height = h.page.Size()
 	p.x, p.y = h.page.Scroll().ScrollOffset()
 	opts := script.Options{
+		Page: script.PageOptions{
+			URL: entry.URL, State: entry.State, Transport: p.transport, Wake: h.wake,
+			ChangeState: func(target *url.URL, state string, replace bool) error {
+				if h.live != p || !h.history.ChangeState(target, state, replace, h.scrollY()) {
+					return resource.ErrDestination
+				}
+				p.base, p.chromeDirty = target, true
+				h.addressText = target.String()
+				h.page.Form().SetFormValue("ob-address", h.addressText)
+				return nil
+			},
+			Traverse: func(delta int) {
+				if delta != 0 {
+					p.traversal = append(p.traversal, delta)
+				}
+			},
+		},
 		Viewport: h.viewport,
 		Layout: func(ctx context.Context, node *document.Node) (script.Layout, error) {
 			if err := h.flushLive(ctx, p); err != nil {
@@ -72,6 +98,7 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 			return script.Layout{X: box.X - x, Y: box.Y - y - contentTop, Width: box.W, Height: box.H, Style: p.view.Style(node)}, nil
 		},
 		OnDiagnostic: func(d script.Diagnostic) {
+			p.chromeDirty = true
 			h.message = fmt.Sprintf("%s:%d %s", d.URL, d.Line, d.Message)
 		},
 	}
@@ -80,19 +107,8 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 		return err
 	}
 	h.live = p
-	p.runtime.RunClassicScripts(ctx, entry.URL.String(), scripts)
-	if !p.runtime.Disposed() {
-		if _, err = p.runtime.DispatchEvent(ctx, doc.Root(), &loop.Event{Type: "DOMContentLoaded", Bubbles: true}); err != nil {
-			return err
-		}
-	}
-	if err = h.flushLive(ctx, p); err != nil {
-		return err
-	}
-	if h.message != "" {
-		h.syncChrome(ctx)
-	}
-	return nil
+	p.runtime.StartDocument(h.ctx, scripts)
+	return h.flushLive(ctx, p)
 }
 
 // The fixed header occupies the top of the same OwnFrame surface as the page.
@@ -111,6 +127,12 @@ func (h *browserHost) flushLive(ctx context.Context, p *livePage) error {
 	outcome, err := p.view.Sync(ctx)
 	if err != nil {
 		return err
+	}
+	if p.chromeDirty {
+		p.chromeDirty = false
+		if outcome != render.PatchRebuilt {
+			h.syncChrome(ctx)
+		}
 	}
 	if outcome != 0 {
 		p.lastPatch = outcome
@@ -134,7 +156,7 @@ func (h *browserHost) flushLive(ctx context.Context, p *livePage) error {
 
 func (h *browserHost) fireLoad(ctx context.Context) {
 	p := h.live
-	if p == nil || p.loaded || p.runtime.Disposed() || (h.docAssets != nil && h.docAssets.inFlight > 0) {
+	if p == nil || p.loaded || !p.runtime.ScriptsDone() || p.runtime.Disposed() || (h.docAssets != nil && h.docAssets.inFlight > 0) {
 		return
 	}
 	p.loaded = true
@@ -152,7 +174,14 @@ func (h *browserHost) tickLive(ctx context.Context) {
 	if p == nil || p.runtime.Disposed() {
 		return
 	}
-	h.fireLoad(ctx)
+	if len(p.traversal) > 0 {
+		delta := p.traversal[0]
+		p.traversal = p.traversal[1:]
+		h.move(ctx, delta)
+		if h.live != p {
+			return
+		}
+	}
 	p.syncFocus(ctx, h.page.Form().FocusID())
 	w, height := h.page.Size()
 	x, y := h.page.Scroll().ScrollOffset()
@@ -166,6 +195,7 @@ func (h *browserHost) tickLive(ctx context.Context) {
 	}
 	q := p.runtime.Loop()
 	q.Tick()
+	h.fireLoad(ctx)
 	q.RunFrame()
 	if err := h.flushLive(ctx, p); err != nil {
 		h.message = err.Error()
@@ -185,7 +215,8 @@ func (h *browserHost) scheduleFrame() {
 	}
 	if p := h.live; p != nil && !p.runtime.Disposed() {
 		q := p.runtime.Loop()
-		if q.HasPendingFrames() {
+		poll = poll || p.runtime.Pending()
+		if q.HasPendingFrames() || len(p.traversal) > 0 {
 			at = time.Now()
 		} else {
 			at, _ = q.NextDeadline()
@@ -230,8 +261,12 @@ func (p *livePage) syncFocus(ctx context.Context, id string) {
 func (h *browserHost) activate(ctx context.Context, p *livePage, target *document.Node) error {
 	p.activation++
 	p.syncFocus(ctx, h.page.Form().FocusID())
-	var anchor *document.Node
+	var anchor, button *document.Node
 	for n := target; n != nil; n = n.Parent() {
+		if n.SubmitButton() {
+			button = n
+			break
+		}
 		if n.Tag() == "a" && n.HasAttribute("href") {
 			anchor = n
 			break
@@ -241,6 +276,11 @@ func (h *browserHost) activate(ctx context.Context, p *livePage, target *documen
 	if err != nil {
 		h.message = err.Error()
 		return nil
+	}
+	if allow && button != nil && button.Connected() {
+		if form := button.Form(); form != nil {
+			return h.submitLive(ctx, p, form, button)
+		}
 	}
 	if err = h.flushLive(ctx, p); err != nil {
 		return err
@@ -287,9 +327,68 @@ func (h *browserHost) onChange(ctx context.Context, box ownframe.Box) error {
 		return nil
 	}
 	p.syncFocus(ctx, h.page.Form().FocusID())
-	n.SetAttribute("value", h.page.Form().FormValue(box.ID))
+	typ, _ := n.GetAttribute("type")
+	if typ == "checkbox" || typ == "radio" {
+		n.SetFlag("checked", h.page.Form().FormChecked(box.ID))
+	} else {
+		n.SetValue(h.page.Form().FormValue(box.ID))
+	}
 	p.edited = true
 	p.runtime.DispatchEvent(ctx, n, &loop.Event{Type: "input", Bubbles: true})
 	h.scheduleFrame()
 	return h.flushLive(ctx, p)
+}
+
+func (h *browserHost) submitLive(ctx context.Context, p *livePage, form, button *document.Node) error {
+	event := &loop.Event{Type: "submit", Bubbles: true, Cancelable: true}
+	if button != nil {
+		if button.HasAttribute("disabled") {
+			return nil
+		}
+		event.Submitter = loop.NodeID(button.Key().Serial)
+	}
+	allow, err := p.runtime.DispatchEvent(ctx, form, event)
+	if err != nil {
+		return err
+	}
+	h.scheduleFrame()
+	if err := h.flushLive(ctx, p); err != nil {
+		return err
+	}
+	if !allow || h.live != p || !form.Connected() {
+		return nil
+	}
+	action, _ := form.GetAttribute("action")
+	target, err := navigation.Resolve(p.base, action)
+	if err != nil || !resource.FixtureURL(target) {
+		h.message = "Form destination blocked"
+		h.syncChrome(ctx)
+		return nil
+	}
+	method, _ := form.GetAttribute("method")
+	data := form.EncodeForm(button)
+	if !strings.EqualFold(method, "post") {
+		target.RawQuery = data
+		h.open(target, true, false)
+		return nil
+	}
+	// POST replies are data, never new capabilities to execute code.
+	loadCtx, id := h.history.Begin(h.ctx, false)
+	h.scheduleFrame()
+	results, wake, transport := h.results, h.wake, p.transport
+	go func() {
+		resp, err := resource.FixtureRequest(loadCtx, transport, target, "POST", data, false)
+		res := result{id: id, err: err}
+		if err == nil {
+			res.entry, res.disc, res.err = staticDocument(resp, true)
+		}
+		select {
+		case results <- res:
+			if wake != nil {
+				wake()
+			}
+		case <-loadCtx.Done():
+		}
+	}()
+	return nil
 }

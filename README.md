@@ -14,7 +14,7 @@ make run
 
 The equivalent Go command is `GOWORK=off go run ./cmd/own-browser`. Close the window or press Ctrl+C in the terminal to quit. For a standalone Linux binary, run `GOWORK=off go build -o /tmp/own-browser ./cmd/own-browser`.
 
-Choose **Interactive** to try the embedded scripted text, counter, live DOM and timer examples. Run `go run ./cmd/own-browser -dev` to inspect desktop frame timings.
+Choose **Interactive** to try the embedded scripted text, counter, live DOM and timer examples, or **Tasks** to try the embedded todo app (`https://a.test/todo/`). Run `go run ./cmd/own-browser -dev` to inspect desktop frame timings.
 
 ## Controls
 

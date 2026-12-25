@@ -29,6 +29,7 @@ type bookmark struct {
 var bookmarks = []bookmark{
 	{Label: "Demo", URL: "https://a.test/start"},
 	{Label: "Interactive", URL: "https://a.test/events"},
+	{Label: "Tasks", URL: "https://a.test/todo/"},
 	{Label: "SQLite", URL: "https://sqlite.org/"},
 	{Label: "Go Docs", URL: "https://go.dev/doc/effective_go"},
 	{Label: "Wikipedia", URL: "https://en.wikipedia.org/wiki/Portable_Network_Graphics"},
@@ -51,12 +52,12 @@ func bookmarkRects(width int) []image.Rectangle {
 	x := 16
 	limit := devButtonRect(width).Min.X - 8
 	for _, b := range bookmarks {
-		pw := max(40, len(b.Label)*7+24)
+		pw := max(40, len(b.Label)*7+20)
 		if x+pw > limit {
 			break
 		}
 		rects = append(rects, image.Rect(x, bookmarkTop, x+pw, bookmarkTop+bookmarkHeight))
-		x += pw + 8
+		x += pw + 6
 	}
 	return rects
 }

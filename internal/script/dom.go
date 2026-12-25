@@ -773,6 +773,28 @@ func (r *Runtime) wrapEvent(ctx context.Context, ev *loop.Event) (ekuma.Value, e
 		}),
 	})
 
+	if ev.Type == "submit" {
+		submitter, err := r.wrapNode(ctx, r.nodeBySerial(ev.Submitter))
+		if err != nil {
+			return ekuma.Undefined(), err
+		}
+		if err := evObj.Set(ctx, "submitter", submitter); err != nil {
+			return ekuma.Undefined(), err
+		}
+	}
+	if ev.Type == "popstate" {
+		state, err := r.vm.Global().Get(ctx, "history")
+		if err != nil {
+			return ekuma.Undefined(), err
+		}
+		v, err := state.Get(ctx, "state")
+		if err != nil {
+			return ekuma.Undefined(), err
+		}
+		if err := evObj.Set(ctx, "state", v); err != nil {
+			return ekuma.Undefined(), err
+		}
+	}
 	// Expose live defaultPrevented getter via Object.defineProperty.
 	objCtor, err := r.vm.Global().Get(ctx, "Object")
 	if err != nil {

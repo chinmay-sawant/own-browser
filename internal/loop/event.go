@@ -39,6 +39,7 @@ type Event struct {
 	Key           string // KeyboardEvent.key, empty for non-keyboard events
 	Bubbles       bool
 	Cancelable    bool
+	Submitter     NodeID
 	Target        NodeID
 	CurrentTarget NodeID
 	Phase         Phase

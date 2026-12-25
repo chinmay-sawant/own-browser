@@ -27,6 +27,7 @@
             set(value) { this.setAttribute("class", String(value)); }
         },
         value: {
+            configurable:true,
             get() { return this.getAttribute("value") ?? ""; },
             set(value) { this.setAttribute("value", String(value)); }
         },

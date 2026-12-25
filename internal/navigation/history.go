@@ -16,6 +16,8 @@ type Entry struct {
 	Status      int
 	Embedded    bool
 	Fixture     browser.ScriptFixture
+	DocumentID  uint64
+	State       string
 }
 
 // The shell and loaders may edit their URL copies without rewriting history.
@@ -112,6 +114,9 @@ func (h *History) Commit(id uint64, entry Entry, previousScroll int) bool {
 	if !h.Accepts(id) {
 		return false
 	}
+	if entry.Fixture.Trusted() {
+		entry.DocumentID = id
+	}
 	reload := h.load.reload
 	h.Stop()
 	if reload && len(h.entries) > 0 {
@@ -148,4 +153,19 @@ func (h *History) Fragment(target *url.URL, previousScroll, targetScroll int) (E
 		h.push(entry, previousScroll)
 	}
 	return h.Current()
+}
+
+// ChangeState updates same-document history without creating a new loader or VM.
+func (h *History) ChangeState(u *url.URL, state string, replace bool, scroll int) bool {
+	entry, ok := h.Current()
+	if !ok || u == nil || entry.URL == nil || entry.URL.Scheme != u.Scheme || entry.URL.Host != u.Host || u.User != nil {
+		return false
+	}
+	entry.URL, entry.Base, entry.State, entry.Scroll = u, u, state, scroll
+	if replace {
+		h.entries[h.index] = entry.clone()
+	} else {
+		h.push(entry, scroll)
+	}
+	return true
 }

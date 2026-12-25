@@ -8,6 +8,7 @@ require (
 	github.com/chinmay-sawant/skialess/ebiten v0.2.1
 	github.com/hajimehoshi/ebiten/v2 v2.10.7
 	github.com/hajimehoshi/ekuma v0.6.1
+	github.com/tdewolff/parse/v2 v2.8.16
 	golang.org/x/image v0.49.0
 	golang.org/x/net v0.65.0
 )
@@ -36,7 +37,6 @@ require (
 	github.com/tdewolff/canvas v0.0.0-20261118111642-891200a8cf2b // indirect
 	github.com/tdewolff/font v0.0.0-20260822205238-d0d2f004b117 // indirect
 	github.com/tdewolff/minify/v2 v2.24.17 // indirect
-	github.com/tdewolff/parse/v2 v2.8.16 // indirect
 	github.com/yuin/goldmark v1.8.5 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect

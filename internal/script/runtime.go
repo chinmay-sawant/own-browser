@@ -57,6 +57,7 @@ type InlineScript struct {
 	Body      string
 	external  bool
 	misplaced bool
+	node      *document.Node
 }
 
 // ExtractScripts walks doc in tree order and returns all non-inert <script>
@@ -65,8 +66,7 @@ func ExtractScripts(doc *document.Document) []InlineScript {
 	if doc == nil {
 		return nil
 	}
-	// Keep unsupported script entries for diagnostics, but never execute a
-	// script from the head, a subtree or before ordinary body content.
+	// Track the trailing subset for the standalone RunClassicScripts API.
 	tail := make(map[*document.Node]bool)
 	if body := doc.Body(); body != nil {
 		for n := body.LastChild(); n != nil; n = n.PrevSibling() {
@@ -93,6 +93,7 @@ func ExtractScripts(doc *document.Document) []InlineScript {
 						Body:      c.TextContent(),
 						external:  external,
 						misplaced: !tail[c],
+						node:      c,
 					})
 				}
 				continue
@@ -184,6 +185,7 @@ func truncateMessage(s string, maxBytes int) string {
 
 // Options configures a script Runtime.
 type Options struct {
+	Page           PageOptions
 	ScriptTimeout  time.Duration
 	MaxConsoleLogs int
 	MaxConsoleLen  int
@@ -213,6 +215,7 @@ type listenerSlot struct {
 // called concurrently from multiple goroutines). Disposed() is safe for
 // concurrent reads.
 type Runtime struct {
+	page    pageState
 	vm      *ekuma.VM
 	doc     *document.Document
 	evLoop  *loop.Loop
@@ -283,6 +286,12 @@ func NewRuntime(
 		r.Dispose()
 		return nil, fmt.Errorf("script: install globals: %w", err)
 	}
+	if opts.Page.URL != nil {
+		if err := r.installPage(ctx); err != nil {
+			r.Dispose()
+			return nil, fmt.Errorf("script: install page: %w", err)
+		}
+	}
 	return r, nil
 }
 
@@ -309,6 +318,10 @@ func (r *Runtime) Dispose() {
 	if r.disposed.Swap(true) {
 		return
 	}
+	for _, op := range r.page.pending {
+		op.cancel()
+	}
+	r.page = pageState{}
 	for obs := range r.observers {
 		obs.Disconnect()
 	}

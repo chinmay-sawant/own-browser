@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -90,25 +91,26 @@ func (h *browserHost) handlers() ownframe.Handlers {
 }
 
 type browserHost struct {
-	fixtureAssets resource.AssetFetcher
-	live          *livePage
-	wake          func()
-	trust         script.TrustPolicy
-	ctx           context.Context
-	opts          RunOptions
-	page          *ownframe.Page
-	client        *resource.Client
-	history       navigation.History
-	results       chan result
-	assets        chan resource.Completion
-	addressText   string
-	message       string
-	bodyHTML      string
-	pageCSS       string
-	assetGen      uint64
-	assetCancel   context.CancelFunc
-	docAssets     *docAssets
-	assetDebounce time.Duration
+	fixtureAssets    resource.AssetFetcher
+	fixtureTransport http.RoundTripper
+	live             *livePage
+	wake             func()
+	trust            script.TrustPolicy
+	ctx              context.Context
+	opts             RunOptions
+	page             *ownframe.Page
+	client           *resource.Client
+	history          navigation.History
+	results          chan result
+	assets           chan resource.Completion
+	addressText      string
+	message          string
+	bodyHTML         string
+	pageCSS          string
+	assetGen         uint64
+	assetCancel      context.CancelFunc
+	docAssets        *docAssets
+	assetDebounce    time.Duration
 }
 
 func newBrowserHost(ctx context.Context, opts RunOptions) *browserHost {
@@ -182,6 +184,9 @@ func (h *browserHost) open(u *url.URL, embedded, reload bool) {
 	samePage := ok && embedded == current.Embedded && navigation.SameDocument(u, current.URL)
 	if !reload && samePage && (u.Fragment != "" || current.URL.Fragment != "") {
 		entry, _ := h.history.Fragment(u, h.scrollY(), 0)
+		if h.live != nil {
+			h.live.runtime.SetLocation(h.ctx, u, entry.State, false)
+		}
 		h.addressText = entry.URL.String()
 		if h.page != nil {
 			h.page.Form().SetFormValue("ob-address", h.addressText)
@@ -255,8 +260,14 @@ func (h *browserHost) onClick(ctx context.Context, box ownframe.Box) error {
 	return nil
 }
 
-func (h *browserHost) onSubmit(_ context.Context) error {
-	if h.live != nil && h.page.Form().FocusID() != "ob-address" {
+func (h *browserHost) onSubmit(ctx context.Context) error {
+	if p := h.live; p != nil && h.page.Form().FocusID() != "ob-address" {
+		n := p.view.ByID(h.page.Form().FocusID())
+		if n != nil && n.Tag() == "input" && !p.runtime.Disposed() {
+			if form := n.Form(); form != nil {
+				return h.submitLive(ctx, p, form, form.DefaultSubmitter())
+			}
+		}
 		return nil
 	}
 	h.submit(h.page.Form().FormValue("ob-address"))
@@ -317,7 +328,23 @@ func (h *browserHost) move(ctx context.Context, delta int) {
 	if !ok {
 		return
 	}
+	cur, _ := h.history.Current()
 	h.history.Move(delta, h.scrollY())
+	if p := h.live; p != nil && cur.DocumentID != 0 && cur.DocumentID == entry.DocumentID && !p.runtime.Disposed() {
+		p.base = entry.Base
+		h.addressText = entry.URL.String()
+		h.page.Form().SetFormValue("ob-address", h.addressText)
+		p.chromeDirty = true
+		if err := p.runtime.SetLocation(ctx, entry.URL, entry.State, true); err != nil {
+			h.message = err.Error()
+		}
+		if err := h.flushLive(ctx, p); err != nil {
+			h.message = err.Error()
+		}
+		h.page.ScrollTo(0, entry.Scroll)
+		h.scheduleFrame()
+		return
+	}
 	h.showEntry(ctx, entry, resource.Discovery{})
 }
 
