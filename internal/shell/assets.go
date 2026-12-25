@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/chinmay-sawant/own-browser/internal/navigation"
 	"github.com/chinmay-sawant/own-browser/internal/render"
@@ -34,6 +35,11 @@ type docAssets struct {
 	scheduledFonts map[string]bool
 	fontURIs       map[string]string
 	fonts          render.FontDiagnostics
+
+	inFlight      int
+	pendingReload bool
+	pendingRedraw bool
+	lastFlush     time.Time
 }
 
 func (r *reader) cancelAssets() {
@@ -124,6 +130,7 @@ func (r *reader) startAssets(entry navigation.Entry, disc resource.Discovery) {
 			continue
 		}
 		seenImg[keyURL] = true
+		d.inFlight++
 		d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindImage), img.URL, render.DefaultImageLimits.MaxBytes, d.out)
 	}
 }
@@ -144,6 +151,7 @@ func (d *docAssets) scheduleStyle(slotID int, target *url.URL) {
 	}
 	keyURL := target.String()
 	d.styleSlots[keyURL] = append(d.styleSlots[keyURL], slotID)
+	d.inFlight++
 	d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindStylesheet), target, maxStyleBytes, d.out)
 }
 
@@ -156,6 +164,7 @@ func (d *docAssets) scheduleFont(target *url.URL) {
 		return
 	}
 	d.scheduledFonts[keyURL] = true
+	d.inFlight++
 	d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindFont), target, render.MaxFontBytes, d.out)
 }
 
@@ -242,11 +251,7 @@ func (r *reader) drainAssets() bool {
 	if r.assets == nil {
 		return false
 	}
-	var (
-		processed      bool
-		needHTMLReload bool
-		needRedraw     bool
-	)
+	var processed bool
 	for {
 		select {
 		case comp := <-r.assets:
@@ -254,36 +259,62 @@ func (r *reader) drainAssets() bool {
 			if comp.Generation != r.assetGen || r.docAssets == nil || r.docAssets.gen != comp.Generation {
 				continue
 			}
+			if r.docAssets.inFlight > 0 {
+				r.docAssets.inFlight--
+			}
 			reload, redraw := r.docAssets.apply(r.page, comp)
 			if reload {
-				needHTMLReload = true
+				r.docAssets.pendingReload = true
 			}
 			if redraw {
-				needRedraw = true
+				r.docAssets.pendingRedraw = true
 			}
 		default:
 			goto done
 		}
 	}
 done:
-	if !processed || r.page == nil || r.docAssets == nil {
+	if r.page == nil || r.docAssets == nil {
 		return processed
 	}
+	if !r.docAssets.pendingReload && !r.docAssets.pendingRedraw {
+		return processed
+	}
+	now := time.Now()
+	if r.assetDebounce > 0 && r.docAssets.inFlight > 0 && !r.docAssets.lastFlush.IsZero() && now.Sub(r.docAssets.lastFlush) < r.assetDebounce {
+		return processed
+	}
+	needHTMLReload := r.docAssets.pendingReload
+	needRedraw := r.docAssets.pendingRedraw
+	r.docAssets.pendingReload = false
+	r.docAssets.pendingRedraw = false
+	r.docAssets.lastFlush = now
+
 	if needHTMLReload {
 		html := r.docAssets.currentHTML()
 		if len(html) <= ownframe.MaxSourceSize {
 			if err := render.UpdateDocument(r.ctx, r.page, html); err == nil && r.page.Probe().Display() != nil {
 				r.docAssets.lastGoodHTML = html
+				r.lastLayoutErr = ""
 				r.refreshPageLayout()
-			} else if r.page.Probe().Display() == nil && r.docAssets.lastGoodHTML != "" {
-				// Restore the last valid display if a stylesheet update invalidated it.
-				_ = render.UpdateDocument(r.ctx, r.page, r.docAssets.lastGoodHTML)
-				r.refreshPageLayout()
+			} else {
+				if err != nil {
+					r.lastLayoutErr = err.Error()
+				}
+				if r.page.Probe().Display() == nil && r.docAssets.lastGoodHTML != "" {
+					// Restore the last valid display if a stylesheet update invalidated it.
+					_ = render.UpdateDocument(r.ctx, r.page, r.docAssets.lastGoodHTML)
+					r.refreshPageLayout()
+				}
 			}
+		} else {
+			r.lastLayoutErr = "assembled HTML + CSS exceeds renderer source limit"
 		}
 	} else if needRedraw {
 		if err := r.page.Redraw(r.ctx); err == nil && r.page.Probe().Display() != nil {
 			r.refreshPageLayout()
+		} else if err != nil {
+			r.lastLayoutErr = err.Error()
 		}
 	}
 	return true

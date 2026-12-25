@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/chinmay-sawant/own-browser/internal/navigation"
 	"github.com/chinmay-sawant/own-browser/internal/render"
@@ -47,6 +48,8 @@ type reader struct {
 	dirty                 bool
 	devTools              bool
 	dev                   devStats
+	assetDebounce         time.Duration
+	lastLayoutErr         string
 
 	assetGen    uint64
 	assetCancel context.CancelFunc
@@ -108,11 +111,17 @@ func (r *reader) prepare(e navigation.Entry) (*ownframe.Page, error) {
 	}
 	page, err := render.NewSizeWithOptions(r.ctx, e.HTML, r.width, r.height, opts...)
 	if err != nil {
+		r.lastLayoutErr = err.Error()
+		if errors.Is(err, ownframe.ErrSourceTooLarge) {
+			return nil, errors.New("page exceeds renderer source limit")
+		}
 		return nil, errors.New("cannot lay out this page")
 	}
 	if page.Probe().Display() == nil {
+		r.lastLayoutErr = "renderer produced nil display"
 		return nil, errors.New("page needs unsupported rendering features")
 	}
+	r.lastLayoutErr = ""
 	return page, nil
 }
 

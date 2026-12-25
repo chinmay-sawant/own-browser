@@ -302,6 +302,9 @@ func (r *reader) devAssetRows() []devRow {
 	} else {
 		rows = append(rows, devRow{text: "(no committed document)"})
 	}
+	if r.lastLayoutErr != "" {
+		rows = append(rows, devRow{text: "LAST LAYOUT ERROR", heading: true}, devRow{text: r.lastLayoutErr, warn: true})
+	}
 	da := r.docAssets
 	if da == nil {
 		rows = append(rows, devRow{text: "SUBRESOURCES", heading: true}, devRow{text: "No external assets for this page."})
@@ -319,7 +322,8 @@ func (r *reader) devAssetRows() []devRow {
 	rows = append(rows,
 		devRow{text: "BUDGET & QUEUE", heading: true},
 		devRow{text: fmt.Sprintf("Used: %s   Reserved: %s / %s", formatBytes(uint64(max(0, used))), formatBytes(uint64(max(0, reserved))), formatBytes(uint64(docBudgetBytes)))},
-		devRow{text: fmt.Sprintf("CSS pending: %d   Images: %d   Fonts: %d", pendingCSS, len(da.images), len(da.fontURIs))},
+		devRow{text: fmt.Sprintf("In-flight: %d   CSS pending: %d", da.inFlight, pendingCSS)},
+		devRow{text: fmt.Sprintf("Images: %d   Fonts: %d", len(da.images), len(da.fontURIs))},
 	)
 	if rejs := da.fonts.Rejections(); len(rejs) > 0 {
 		rows = append(rows, devRow{text: fmt.Sprintf("FONT REJECTIONS (%d)", len(rejs)), heading: true})

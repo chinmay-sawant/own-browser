@@ -38,15 +38,16 @@ func Run(ctx context.Context) error {
 		initH    = 720
 	)
 	r := &reader{
-		ctx:      ctx,
-		winWidth: initWinW,
-		width:    initWinW - devDockCalcWidth(initWinW),
-		height:   initH,
-		focused:  -1,
-		devTools: true,
-		client:   resource.NewClient(),
-		results:  make(chan result, 1),
-		assets:   make(chan resource.Completion, 64),
+		ctx:           ctx,
+		winWidth:      initWinW,
+		width:         initWinW - devDockCalcWidth(initWinW),
+		height:        initH,
+		focused:       -1,
+		devTools:      true,
+		assetDebounce: 250 * time.Millisecond,
+		client:        resource.NewClient(),
+		results:       make(chan result, 1),
+		assets:        make(chan resource.Completion, 64),
 	}
 	defer r.cancelAssets()
 	defer r.history.Stop()
