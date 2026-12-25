@@ -1,10 +1,10 @@
 # Own Browser / Reference - Dependency versions
 
-[Return to the implementation checklist](README.md#phase-1)
+[Return to the implementation checklist](01-first-window.md)
 
 ## Published baseline
 
-Snapshot taken 2026-12-25. Use the latest stable version tags reachable from the respective `master` branches for the three renderer repositories. Ekuma and Ebitengine use `main`. Refresh this table when starting phase 1 and again before adding Ekuma. Record the versions actually selected in the gate in [the plan](README.md).
+Snapshot taken 2026-12-25. Use the latest stable version tags reachable from the respective `master` branches for the three renderer repositories. Ekuma and Ebitengine use `main`. Refresh this table when starting phase 1 and again before adding Ekuma. Record the versions actually selected in the gate in [phase 1](01-first-window.md).
 
 | Go module under `github.com/` | **Stable tag to try first** | Commit at tag | Default branch at review |
 |---|---|---|---|
