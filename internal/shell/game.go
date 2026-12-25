@@ -1,0 +1,118 @@
+package shell
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/color"
+
+	"github.com/chinmay-sawant/own-browser/internal/resource"
+	"github.com/chinmay-sawant/ownframe"
+	"github.com/chinmay-sawant/skialess/ebiten/replay"
+	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/inpututil"
+	"github.com/hajimehoshi/ebiten/v2/text/v2"
+	"github.com/hajimehoshi/ebiten/v2/vector"
+	"golang.org/x/image/font/gofont/goregular"
+)
+
+const barHeight = 78
+
+type game struct {
+	*reader
+	renderer    replay.Renderer
+	lastDisplay *ownframe.Display
+	viewport    *ebiten.Image
+	font        *text.GoTextFaceSource
+}
+
+// Run keeps the browser controls outside the page's paint and input bounds.
+func Run(ctx context.Context) error {
+	face, err := text.NewGoTextFaceSource(bytes.NewReader(goregular.TTF))
+	if err != nil {
+		return err
+	}
+	r := &reader{ctx: ctx, width: 960, height: 640, focused: -1, client: resource.NewClient(), results: make(chan result, 1)}
+	defer r.history.Stop()
+	g := &game{reader: r, font: face}
+	r.submit(homeURL)
+	ebiten.SetWindowTitle("Own Browser")
+	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
+	ebiten.SetWindowSizeLimits(420, 250, -1, -1)
+	ebiten.SetWindowSize(r.width, r.height+barHeight)
+	return ebiten.RunGame(g)
+}
+
+func (g *game) Layout(w, h int) (int, int) {
+	g.resize(max(1, w), max(1, h-barHeight))
+	return g.width, g.height + barHeight
+}
+
+func (g *game) Update() error {
+	if g.ctx.Err() != nil {
+		return ebiten.Termination
+	}
+	g.keyboard()
+	x, y := ebiten.CursorPosition()
+	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
+		g.click(x, y)
+	}
+	if _, dy := ebiten.Wheel(); y >= barHeight && dy != 0 {
+		g.setScroll(g.scroll - int(dy*48))
+	}
+	cursor := ebiten.CursorShapeDefault
+	if a := toolbarButton(x, y, g.width); a == address {
+		cursor = ebiten.CursorShapeText
+	} else if a != none || g.linkAt(image.Pt(x, y-barHeight)) >= 0 {
+		cursor = ebiten.CursorShapePointer
+	}
+	ebiten.SetCursorShape(cursor)
+	select {
+	case result := <-g.results:
+		g.finish(result)
+	default:
+	}
+	return nil
+}
+
+func (g *game) Draw(screen *ebiten.Image) {
+	screen.Fill(color.White)
+	if g.page != nil {
+		size := image.Pt(g.width, g.height)
+		if g.viewport == nil || g.viewport.Bounds().Size() != size {
+			if g.viewport != nil {
+				g.viewport.Deallocate()
+			}
+			g.viewport = ebiten.NewImage(size.X, size.Y)
+			g.dirty = true
+		}
+		d := g.page.Probe().Display()
+		if g.lastDisplay != d {
+			if g.lastDisplay != nil {
+				g.renderer.EvictDisplay(g.lastDisplay)
+			}
+			g.lastDisplay = d
+		}
+		if g.dirty {
+			g.viewport.Fill(color.White)
+			g.renderer.DrawUnfixed(g.viewport, d, 0, -float64(g.scroll))
+			g.renderer.DrawFixed(g.viewport, d)
+			g.dirty = false
+		}
+		var op ebiten.DrawImageOptions
+		op.GeoM.Translate(0, barHeight)
+		screen.DrawImage(g.viewport, &op)
+		if g.focused >= 0 {
+			b := g.bounds(g.links[g.focused]).Inset(-2).Intersect(g.viewport.Bounds())
+			if !b.Empty() {
+				vector.StrokeRect(screen, float32(b.Min.X), float32(b.Min.Y+barHeight), float32(b.Dx()), float32(b.Dy()), 2, accent, true)
+			}
+		}
+		if d.Height > g.height {
+			thumb := max(20, g.height*g.height/d.Height)
+			top := barHeight + g.scroll*(g.height-thumb)/(d.Height-g.height)
+			vector.FillRect(screen, float32(g.width-6), float32(top), 5, float32(thumb), muted, false)
+		}
+	}
+	g.toolbar(screen)
+}

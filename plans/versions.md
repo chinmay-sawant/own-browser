@@ -62,7 +62,7 @@ done
 
 Replace the comparison versions if the first commands find newer tags. Git may print an annotated tag object's ID. Use the peeled commit from the comparison or the `^{}` entry from `git ls-remote --tags` for the revision column.
 
-The following commands are for the future implementation checkout, after adding the relevant imports. They have not been run as part of creating these plans.
+These commands describe initial setup. The [phase 1 build](01-first-window.md#observations) verified the five renderer modules together. For an existing checkout, use `GOWORK=off go mod download` and `GOWORK=off go mod verify` with the checked-in versions.
 
 ```sh
 export GOWORK=off

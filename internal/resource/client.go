@@ -1,0 +1,209 @@
+// Package resource loads bounded, public HTTP(S) documents for the static reader.
+package resource
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/chinmay-sawant/own-browser/internal/navigation"
+	"golang.org/x/net/html/charset"
+)
+
+const (
+	maxRedirects = 10
+	maxHeader    = 64 << 10
+	maxBody      = 8 << 20 // OwnFrame's source limit, also enforced after UTF-8 conversion.
+	loadTimeout  = 30 * time.Second
+)
+
+// Errors may be shown directly in the shell. Never format a transport error
+// here, since it can contain the full request URL or a redirect's credentials.
+var (
+	ErrAddress     = errors.New("invalid HTTP or HTTPS address")
+	ErrConnection  = errors.New("could not load the document")
+	ErrTLS         = errors.New("server certificate verification failed")
+	ErrDestination = errors.New("private or reserved destination blocked")
+	ErrDowngrade   = errors.New("insecure redirect from HTTPS blocked")
+	ErrRedirects   = errors.New("too many redirects")
+	ErrAttachment  = errors.New("downloads are not supported")
+	ErrMIME        = errors.New("expected an HTML document")
+	ErrCharset     = errors.New("unsupported or invalid text encoding")
+	ErrBody        = errors.New("document exceeds 8 MiB")
+	ErrCompression = errors.New("unsupported document compression")
+)
+
+type Response struct {
+	URL    *url.URL
+	Status int
+	Header http.Header
+	MIME   string
+	Body   string
+}
+
+type Client struct {
+	http *http.Client
+}
+
+// NewClient uses direct connections so DNS and peer checks refer to the
+// destination itself. TLS verification uses the original hostname.
+func NewClient() *Client {
+	dialer := &net.Dialer{}
+	policy := publicDialer{lookup: net.DefaultResolver.LookupNetIP, dial: dialer.DialContext}
+	return &Client{http: &http.Client{
+		CheckRedirect: redirect,
+		Transport: &http.Transport{
+			DialContext:            policy.connect,
+			MaxResponseHeaderBytes: maxHeader,
+			IdleConnTimeout:        30 * time.Second,
+			TLSHandshakeTimeout:    10 * time.Second,
+		},
+	}}
+}
+
+func destination(u *url.URL) (*url.URL, error) {
+	if u == nil {
+		return nil, ErrAddress
+	}
+	checked, err := navigation.Parse(u.String())
+	if err != nil {
+		return nil, ErrAddress
+	}
+	if ip, err := netip.ParseAddr(checked.Hostname()); err == nil && !public(ip) {
+		return nil, ErrDestination
+	}
+	return checked, nil
+}
+
+func redirect(req *http.Request, via []*http.Request) error {
+	if len(via) > maxRedirects {
+		return ErrRedirects
+	}
+	u, err := destination(req.URL)
+	if err != nil {
+		return err
+	}
+	if via[len(via)-1].URL.Scheme == "https" && u.Scheme == "http" {
+		return ErrDowngrade
+	}
+	req.URL = u
+	req.Header.Del("Referer")
+	return nil
+}
+
+// Load follows bounded redirects and accepts HTML regardless of HTTP status.
+// The document body is always UTF-8, even when the response used another charset.
+func (c *Client) Load(ctx context.Context, target *url.URL) (Response, error) {
+	u, err := destination(target)
+	if err != nil {
+		return Response{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return Response{}, ErrAddress
+	}
+	req.Header.Set("Accept", "text/html")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return Response{}, safeError(err)
+	}
+	defer resp.Body.Close()
+	for _, raw := range resp.Header.Values("Content-Disposition") {
+		disposition, _, err := mime.ParseMediaType(raw)
+		if err != nil || disposition != "inline" {
+			return Response{}, ErrAttachment
+		}
+	}
+	mediaType, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || mediaType != "text/html" || len(resp.Header.Values("Content-Type")) != 1 {
+		return Response{}, ErrMIME
+	}
+	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
+		return Response{}, ErrCompression
+	}
+	body, err := decode(resp.Body, params["charset"])
+	if err != nil {
+		return Response{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Response{}, err
+	}
+	return Response{
+		URL:    resp.Request.URL,
+		Status: resp.StatusCode,
+		Header: resp.Header.Clone(),
+		MIME:   mediaType,
+		Body:   body,
+	}, nil
+}
+
+func safeError(err error) error {
+	for _, known := range []error{
+		context.Canceled, context.DeadlineExceeded, ErrAddress, ErrDestination, ErrDowngrade, ErrRedirects,
+	} {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+	var invalidCert *tls.CertificateVerificationError
+	if errors.As(err, &invalidCert) {
+		return ErrTLS
+	}
+	return ErrConnection
+}
+
+func readLimited(r io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxBody+1))
+	if err != nil {
+		return nil, safeError(err)
+	}
+	if len(b) > maxBody {
+		return nil, ErrBody
+	}
+	return b, nil
+}
+
+// The transport decompresses gzip before this step. A BOM takes precedence
+// over the HTTP charset. Without either, require UTF-8.
+func decode(r io.Reader, label string) (string, error) {
+	b, err := readLimited(r)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case bytes.HasPrefix(b, []byte("\xef\xbb\xbf")):
+		b, label = b[3:], "utf-8"
+	case bytes.HasPrefix(b, []byte("\xfe\xff")):
+		b, label = b[2:], "utf-16be"
+	case bytes.HasPrefix(b, []byte("\xff\xfe")):
+		b, label = b[2:], "utf-16le"
+	}
+	if label != "" {
+		encoding, name := charset.Lookup(label)
+		if encoding == nil || name == "replacement" {
+			return "", ErrCharset
+		}
+		if name != "utf-8" {
+			b, err = readLimited(encoding.NewDecoder().Reader(bytes.NewReader(b)))
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	if !utf8.Valid(b) {
+		return "", ErrCharset
+	}
+	return string(b), nil
+}

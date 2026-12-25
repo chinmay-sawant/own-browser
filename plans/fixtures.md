@@ -2,7 +2,7 @@
 
 [Return to the implementation checklist](README.md)
 
-These are proposed test inputs. Copy them into the named paths during implementation. No test execution or browser result is claimed here. Use the same fixture bytes in headless and native runs. Capture the actual display and native window separately. Label expected and observed results distinctly.
+The [embedded start page](../testdata/site/index.html) implements A. See the [phase 1 evidence](01-first-window.md#observations). The [second chapter](../testdata/site/chapter.html) adds a fixed banner and a return link to B for native checks. The [notes page](../testdata/site/notes.html) links back to the first page. The slower responses and failures in B use injected test inputs. C through G remain proposed inputs. Use the same fixture bytes in headless and native runs. Capture the actual display and native window separately. Label expected and observed results distinctly.
 
 Serve `https://a.test` and `https://b.test` through an injected in-memory transport. Keep normal networking disabled in that harness. The transport must recognize an explicit fixture capability from the test host. A hostname printed in user-provided HTML grants no privileges.
 
@@ -18,7 +18,7 @@ Path `testdata/site/index.html`. Use a 960 × 640 viewport, scale 1, and a fixed
   <meta charset="utf-8">
   <title>Reader</title>
   <style>
-    body { margin: 24px; color: #17283b; background: white; }
+    body { font-family: sans-serif; margin: 24px; color: #17283b; background: white; }
     .card { padding: 16px; background: #dcecff; }
     h1 { margin: 0 0 12px; font-size: 28px; }
     p { font-size: 18px; line-height: 26px; }
@@ -26,7 +26,7 @@ Path `testdata/site/index.html`. Use a 960 × 640 viewport, scale 1, and a fixed
   </style>
 </head>
 <body>
-  <div class="card">
+  <div id="card" class="card">
     <h1 id="heading">A small reader</h1>
     <p id="literal">Keep {{.Title}} exactly as written when this line wraps on a narrow screen.</p>
     <a id="next" href="next.html">Read chapter two</a>
