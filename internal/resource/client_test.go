@@ -49,6 +49,9 @@ func reply(req *http.Request, code int, header http.Header, body string) *http.R
 func TestFinalDocument(t *testing.T) {
 	var paths []string
 	c := testClient(func(req *http.Request) (*http.Response, error) {
+		if got := req.Header.Get("User-Agent"); got != userAgent {
+			t.Errorf("User-Agent = %q, want %q", got, userAgent)
+		}
 		paths = append(paths, req.URL.Path)
 		switch req.URL.Path {
 		case "/start":

@@ -423,9 +423,12 @@ func TestBookmarkClicks(t *testing.T) {
 		t.Fatalf("unexpected current entry after SQLite bookmark: %+v", e)
 	}
 
-	// Click Ana de Armas Wikipedia bookmark.
+	// Click Ana de Armas Wikipedia bookmark — address bar updates immediately while loading.
 	ar := rects[anaIdx]
 	r.click(ar.Min.X+ar.Dx()/2, ar.Min.Y+ar.Dy()/2)
+	if r.address.value != "https://en.wikipedia.org/wiki/Ana_de_Armas" {
+		t.Fatalf("address bar did not update immediately on bookmark click: got %q", r.address.value)
+	}
 	deliver(t, r)
 	if len(requested) != 2 || requested[1] != "https://en.wikipedia.org/wiki/Ana_de_Armas" {
 		t.Fatalf("requested = %v, want Ana de Armas URL", requested)

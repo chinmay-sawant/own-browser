@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,6 +26,7 @@ const (
 	maxHeader    = 64 << 10
 	maxBody      = 8 << 20 // OwnFrame's source limit, also enforced after UTF-8 conversion.
 	loadTimeout  = 30 * time.Second
+	userAgent    = "OwnBrowser/0.1 (+https://github.com/chinmay-sawant/own-browser)"
 )
 
 // Errors may be shown directly in the shell. Never format a transport error
@@ -114,7 +116,8 @@ func (c *Client) Load(ctx context.Context, target *url.URL) (Response, error) {
 	if err != nil {
 		return Response{}, ErrAddress
 	}
-	req.Header.Set("Accept", "text/html")
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return Response{}, safeError(err)
@@ -128,6 +131,9 @@ func (c *Client) Load(ctx context.Context, target *url.URL) (Response, error) {
 	}
 	mediaType, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || mediaType != "text/html" || len(resp.Header.Values("Content-Type")) != 1 {
+		if resp.StatusCode >= 400 {
+			return Response{}, httpStatusError(resp.StatusCode)
+		}
 		return Response{}, ErrMIME
 	}
 	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
@@ -147,6 +153,13 @@ func (c *Client) Load(ctx context.Context, target *url.URL) (Response, error) {
 		MIME:   mediaType,
 		Body:   body,
 	}, nil
+}
+
+func httpStatusError(code int) error {
+	if text := http.StatusText(code); text != "" {
+		return errors.New("HTTP " + strconv.Itoa(code) + " " + text)
+	}
+	return errors.New("HTTP " + strconv.Itoa(code))
 }
 
 func safeError(err error) error {

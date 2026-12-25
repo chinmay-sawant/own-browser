@@ -86,6 +86,9 @@ func (r *reader) open(u *url.URL, embedded, reload bool) {
 		return
 	}
 	ctx, id := r.history.Begin(r.ctx, reload)
+	if !r.address.active {
+		r.address.set(u.String())
+	}
 	client, results := r.client, r.results
 	go func() {
 		entry, disc, err := loadDocument(ctx, client, u, embedded)
@@ -118,6 +121,11 @@ func (r *reader) finish(res result) {
 	if res.err != nil {
 		r.history.Stop()
 		r.message = res.err.Error()
+		if !r.address.active {
+			if cur, ok := r.history.Current(); ok {
+				r.address.set(cur.URL.String())
+			}
+		}
 		return
 	}
 	e := res.entry

@@ -144,6 +144,7 @@ func (c *Client) FetchAsset(ctx context.Context, target *url.URL, kind Kind, max
 	if err != nil {
 		return AssetResponse{}, ErrAddress
 	}
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", accept)
 	resp, err := c.http.Do(req)
 	if err != nil {
