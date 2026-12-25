@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"maps"
 	"net/url"
 	"path"
 	"strings"
@@ -39,6 +40,7 @@ type docAssets struct {
 	inFlight      int
 	pendingReload bool
 	pendingRedraw bool
+	layoutBusy    bool
 	lastFlush     time.Time
 }
 
@@ -203,14 +205,16 @@ func (d *docAssets) apply(page *ownframe.Page, comp resource.Completion) (needHT
 		return true, false
 
 	case resource.KindImage:
-		if comp.Err != nil || page == nil {
+		if comp.Err != nil {
 			return false, false
 		}
 		img, err := render.VerifyImage(comp.Response.Body, render.DefaultImageLimits)
 		if err != nil {
 			return false, false
 		}
-		render.ApplyImage(page, comp.Key.URL, img)
+		if page != nil {
+			render.ApplyImage(page, comp.Key.URL, img)
+		}
 		d.images[comp.Key.URL] = img
 		return false, true
 
@@ -248,29 +252,57 @@ func (d *docAssets) currentHTML() string {
 }
 
 func (r *reader) drainAssets() bool {
-	if r.assets == nil {
-		return false
-	}
 	var processed bool
-	for {
-		select {
-		case comp := <-r.assets:
-			processed = true
-			if comp.Generation != r.assetGen || r.docAssets == nil || r.docAssets.gen != comp.Generation {
-				continue
+	if r.layoutResults != nil {
+		for {
+			select {
+			case lr := <-r.layoutResults:
+				processed = true
+				if lr.gen != r.assetGen || r.docAssets == nil || r.docAssets.gen != lr.gen {
+					continue
+				}
+				r.docAssets.layoutBusy = false
+				if lr.err == nil && lr.page != nil && lr.page.Probe().Display() != nil {
+					r.page = lr.page
+					r.docAssets.lastGoodHTML = lr.html
+					r.lastLayoutErr = ""
+					r.refreshPageLayout()
+				} else if lr.layoutErr != "" {
+					r.lastLayoutErr = lr.layoutErr
+				} else if lr.err != nil {
+					r.lastLayoutErr = lr.err.Error()
+				}
+			default:
+				goto drainComp
 			}
-			if r.docAssets.inFlight > 0 {
-				r.docAssets.inFlight--
+		}
+	}
+drainComp:
+	if r.assets != nil {
+		for {
+			select {
+			case comp := <-r.assets:
+				processed = true
+				if comp.Generation != r.assetGen || r.docAssets == nil || r.docAssets.gen != comp.Generation {
+					continue
+				}
+				if r.docAssets.inFlight > 0 {
+					r.docAssets.inFlight--
+				}
+				var targetPage *ownframe.Page
+				if !r.asyncLayout {
+					targetPage = r.page
+				}
+				reload, redraw := r.docAssets.apply(targetPage, comp)
+				if reload {
+					r.docAssets.pendingReload = true
+				}
+				if redraw {
+					r.docAssets.pendingRedraw = true
+				}
+			default:
+				goto done
 			}
-			reload, redraw := r.docAssets.apply(r.page, comp)
-			if reload {
-				r.docAssets.pendingReload = true
-			}
-			if redraw {
-				r.docAssets.pendingRedraw = true
-			}
-		default:
-			goto done
 		}
 	}
 done:
@@ -278,6 +310,9 @@ done:
 		return processed
 	}
 	if !r.docAssets.pendingReload && !r.docAssets.pendingRedraw {
+		return processed
+	}
+	if r.docAssets.layoutBusy {
 		return processed
 	}
 	now := time.Now()
@@ -289,6 +324,11 @@ done:
 	r.docAssets.pendingReload = false
 	r.docAssets.pendingRedraw = false
 	r.docAssets.lastFlush = now
+
+	if r.asyncLayout {
+		r.startAsyncAssetLayout()
+		return true
+	}
 
 	if needHTMLReload {
 		html := r.docAssets.currentHTML()
@@ -318,6 +358,43 @@ done:
 		}
 	}
 	return true
+}
+
+func (r *reader) startAsyncAssetLayout() {
+	d := r.docAssets
+	if d == nil {
+		return
+	}
+	if r.layoutResults == nil {
+		r.layoutResults = make(chan assetLayoutResult, 4)
+	}
+	html := d.currentHTML()
+	if len(html) > ownframe.MaxSourceSize {
+		r.lastLayoutErr = "assembled HTML + CSS exceeds renderer source limit"
+		return
+	}
+	d.layoutBusy = true
+	images := maps.Clone(d.images)
+	ctx := d.ctx
+	gen := d.gen
+	w, h, devTools := r.width, r.height, r.devTools
+	out := r.layoutResults
+	go func() {
+		page, layoutErr, err := preparePage(ctx, html, w, h, devTools)
+		if err == nil && len(images) > 0 {
+			for src, img := range images {
+				render.ApplyImage(page, src, img)
+			}
+			if redrawErr := page.Redraw(ctx); redrawErr != nil {
+				layoutErr = redrawErr.Error()
+				err = redrawErr
+			}
+		}
+		select {
+		case out <- assetLayoutResult{gen: gen, html: html, page: page, layoutErr: layoutErr, err: err}:
+		case <-ctx.Done():
+		}
+	}()
 }
 
 func (r *reader) refreshPageLayout() {

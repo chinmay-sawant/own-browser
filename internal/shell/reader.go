@@ -18,11 +18,21 @@ import (
 )
 
 type result struct {
-	id     uint64
-	entry  navigation.Entry
-	disc   resource.Discovery
-	err    error
-	reload bool
+	id        uint64
+	entry     navigation.Entry
+	disc      resource.Discovery
+	page      *ownframe.Page
+	layoutErr string
+	err       error
+	reload    bool
+}
+
+type assetLayoutResult struct {
+	gen       uint64
+	html      string
+	page      *ownframe.Page
+	layoutErr string
+	err       error
 }
 
 type link struct {
@@ -36,6 +46,7 @@ type reader struct {
 	client                loader
 	results               chan result
 	assets                chan resource.Completion
+	layoutResults         chan assetLayoutResult
 	history               navigation.History
 	page                  *ownframe.Page
 	winWidth              int
@@ -48,6 +59,7 @@ type reader struct {
 	dirty                 bool
 	devTools              bool
 	dev                   devStats
+	asyncLayout           bool
 	assetDebounce         time.Duration
 	lastLayoutErr         string
 
@@ -95,39 +107,54 @@ func (r *reader) open(u *url.URL, embedded, reload bool) {
 		r.address.set(u.String())
 	}
 	client, results := r.client, r.results
+	asyncLayout := r.asyncLayout
+	w, h, devTools := r.width, r.height, r.devTools
 	go func() {
 		entry, disc, err := loadDocument(ctx, client, u, embedded)
+		res := result{id: id, entry: entry, disc: disc, err: err, reload: reload}
+		if err == nil && asyncLayout {
+			page, layoutErr, prepErr := preparePage(ctx, entry.HTML, w, h, devTools)
+			res.page = page
+			res.layoutErr = layoutErr
+			res.err = prepErr
+		}
 		select {
-		case results <- result{id: id, entry: entry, disc: disc, err: err, reload: reload}:
+		case results <- res:
 		case <-ctx.Done():
 		}
 	}()
 }
 
-func (r *reader) prepare(e navigation.Entry) (*ownframe.Page, error) {
+func preparePage(ctx context.Context, html string, w, h int, devTools bool) (*ownframe.Page, string, error) {
 	var opts []ownframe.Option
-	if r.devTools {
+	if devTools {
 		opts = append(opts, ownframe.WithPerf(true))
 	}
-	page, err := render.NewSizeWithOptions(r.ctx, e.HTML, r.width, r.height, opts...)
+	page, err := render.NewSizeWithOptions(ctx, html, w, h, opts...)
 	if err != nil {
-		r.lastLayoutErr = err.Error()
 		if errors.Is(err, ownframe.ErrSourceTooLarge) {
-			return nil, errors.New("page exceeds renderer source limit")
+			return nil, err.Error(), errors.New("page exceeds renderer source limit")
 		}
-		return nil, errors.New("cannot lay out this page")
+		return nil, err.Error(), errors.New("cannot lay out this page")
 	}
 	if page.Probe().Display() == nil {
-		r.lastLayoutErr = "renderer produced nil display"
-		return nil, errors.New("page needs unsupported rendering features")
+		return nil, "renderer produced nil display", errors.New("page needs unsupported rendering features")
 	}
-	r.lastLayoutErr = ""
-	return page, nil
+	return page, "", nil
+}
+
+func (r *reader) prepare(e navigation.Entry) (*ownframe.Page, error) {
+	page, layoutErr, err := preparePage(r.ctx, e.HTML, r.width, r.height, r.devTools)
+	r.lastLayoutErr = layoutErr
+	return page, err
 }
 
 func (r *reader) finish(res result) {
 	if !r.history.Accepts(res.id) {
 		return
+	}
+	if res.layoutErr != "" {
+		r.lastLayoutErr = res.layoutErr
 	}
 	if res.err != nil {
 		r.history.Stop()
@@ -140,11 +167,17 @@ func (r *reader) finish(res result) {
 		return
 	}
 	e := res.entry
-	page, err := r.prepare(e)
-	if err != nil {
-		r.history.Stop()
-		r.message = err.Error()
-		return
+	page := res.page
+	if page == nil {
+		var err error
+		page, err = r.prepare(e)
+		if err != nil {
+			r.history.Stop()
+			r.message = err.Error()
+			return
+		}
+	} else {
+		r.lastLayoutErr = ""
 	}
 	if res.reload {
 		e.Scroll = r.scroll

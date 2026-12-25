@@ -594,3 +594,36 @@ func TestFixtureCImportRedirectAndFont(t *testing.T) {
 		})
 	}
 }
+
+func TestAsyncLayoutNavigationAndAssets(t *testing.T) {
+	pngBytes := makeSolidPNG(t, 32, 32, color.RGBA{0x16, 0x80, 0x3c, 255})
+	tr := newGatedTransport(map[string]mockResponse{
+		"/assets/index.html": {status: 200, contentType: "text/html; charset=utf-8", body: []byte(fixtureCReservedHTML)},
+		"/assets/first.css":  {status: 200, contentType: "text/css", body: []byte(fixtureCFirstCSS)},
+		"/assets/second.css": {status: 200, contentType: "text/css", body: []byte(fixtureCSecondCSS)},
+		"/assets/tile.png":   {status: 200, contentType: "image/png", body: pngBytes},
+	})
+
+	r := newReader(t)
+	r.asyncLayout = true
+	r.layoutResults = make(chan assetLayoutResult, 4)
+	r.client = resource.NewClientWithTransport(tr)
+
+	openRemote(t, r, "https://a.test/assets/index.html")
+	if r.page == nil || r.page.Probe().Display() == nil {
+		t.Fatal("async navigation did not deliver a laid-out page")
+	}
+
+	wantBlue := color.RGBA{0x17, 0x5c, 0xd3, 255}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		r.drainAssets()
+		if r.docAssets != nil && r.docAssets.inFlight == 0 && !r.docAssets.layoutBusy && !r.docAssets.pendingReload && !r.docAssets.pendingRedraw {
+			if got := displayTextColor(t, r.page, "Chapter list"); got == wantBlue {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("async asset layout did not settle to blue #label; got=%v lastErr=%q", displayTextColor(t, r.page, "Chapter list"), r.lastLayoutErr)
+}

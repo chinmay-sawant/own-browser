@@ -44,10 +44,12 @@ func Run(ctx context.Context) error {
 		height:        initH,
 		focused:       -1,
 		devTools:      true,
-		assetDebounce: 250 * time.Millisecond,
+		asyncLayout:   true,
+		assetDebounce: 300 * time.Millisecond,
 		client:        resource.NewClient(),
 		results:       make(chan result, 1),
 		assets:        make(chan resource.Completion, 64),
+		layoutResults: make(chan assetLayoutResult, 4),
 	}
 	defer r.cancelAssets()
 	defer r.history.Stop()
