@@ -23,20 +23,41 @@ func readStartPage(files fs.FS) (string, error) {
 	return string(source), nil
 }
 
-// Chapter returns a bundled document by its URL path. Only the browser can
-// select this source. The path is never used to open a file on the host.
+// ScriptFixture holds immutable HTML obtained directly from the embedded site.
+// The zero value authorizes no scripts, even for a matching final URL.
+type ScriptFixture struct{ source string }
+
+func (f ScriptFixture) Trusted() bool  { return f.source != "" }
+func (f ScriptFixture) Source() string { return f.source }
+
+// Chapter returns a bundled document by its URL path.
 func Chapter(path string) (string, error) {
+	body, _, err := LoadChapter(path)
+	return body, err
+}
+
+// LoadChapter only authorizes the interactive examples. No caller-supplied
+// HTML, redirect target or filesystem path can become a script source.
+func LoadChapter(path string) (string, ScriptFixture, error) {
 	var name string
+	var interactive bool
 	switch path {
 	case "/book/index.html":
-		return StartPage()
+		name = "index"
 	case "/book/next.html":
 		name = "chapter"
 	case "/notes/index.html":
 		name = "notes"
+	case "/d1", "/d2", "/e", "/events":
+		name, interactive = path[1:], true
 	default:
-		return "", fs.ErrNotExist
+		return "", ScriptFixture{}, fs.ErrNotExist
 	}
 	b, err := site.ReadFile("testdata/site/" + name + ".html")
-	return string(b), err
+	source := string(b)
+	var f ScriptFixture
+	if err == nil && interactive {
+		f.source = source
+	}
+	return source, f, err
 }

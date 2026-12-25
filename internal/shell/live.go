@@ -1,0 +1,295 @@
+package shell
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"time"
+
+	"github.com/chinmay-sawant/own-browser/internal/document"
+	"github.com/chinmay-sawant/own-browser/internal/loop"
+	"github.com/chinmay-sawant/own-browser/internal/navigation"
+	"github.com/chinmay-sawant/own-browser/internal/render"
+	"github.com/chinmay-sawant/own-browser/internal/script"
+	"github.com/chinmay-sawant/ownframe"
+)
+
+// livePage is owned by the desktop event loop, including VM entry and layout.
+// History retains only the fixture bytes. Reload and traversal get a new VM.
+type livePage struct {
+	runtime             *script.Runtime
+	view                *render.LiveView
+	base                *url.URL
+	focus               *document.Node
+	edited, loaded      bool
+	width, height, x, y int
+	activation          uint64
+	lastPatch           render.PatchOutcome
+	rebuilds            int
+}
+
+func (h *browserHost) disposeLive() {
+	if h.live != nil {
+		h.live.runtime.Dispose()
+		h.live = nil
+	}
+}
+
+func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) error {
+	source := entry.Fixture.Source()
+	if source == "" || !entry.Embedded {
+		return nil
+	}
+	doc, err := document.Parse(source)
+	if err != nil {
+		return err
+	}
+	scripts := script.ExtractScripts(doc)
+	if len(scripts) == 0 {
+		return nil
+	}
+	p := &livePage{base: entry.Base}
+	p.view = render.NewLiveView(h.page, doc, func(source string) string {
+		body, css := splitHTMLBodyAndStyle(source, entry.Base)
+		return h.composeHTML(body, css)
+	})
+	if _, err := p.view.Sync(ctx); err != nil {
+		return err
+	}
+	p.width, p.height = h.page.Size()
+	p.x, p.y = h.page.Scroll().ScrollOffset()
+	opts := script.Options{
+		Viewport: h.viewport,
+		Layout: func(ctx context.Context, node *document.Node) (script.Layout, error) {
+			if err := h.flushLive(ctx, p); err != nil {
+				return script.Layout{}, err
+			}
+			box, ok := p.view.Box(node)
+			if !ok {
+				return script.Layout{}, nil
+			}
+			_, _, x, y := h.viewport()
+			return script.Layout{X: box.X - x, Y: box.Y - y - contentTop, Width: box.W, Height: box.H, Style: p.view.Style(node)}, nil
+		},
+		OnDiagnostic: func(d script.Diagnostic) {
+			h.message = fmt.Sprintf("%s:%d %s", d.URL, d.Line, d.Message)
+		},
+	}
+	p.runtime, err = script.NewRuntime(entry.Fixture, doc, loop.New(h.assetGen, nil), nil, &h.trust, opts)
+	if err != nil {
+		return err
+	}
+	h.live = p
+	p.runtime.RunClassicScripts(ctx, entry.URL.String(), scripts)
+	if !p.runtime.Disposed() {
+		if _, err = p.runtime.DispatchEvent(ctx, doc.Root(), &loop.Event{Type: "DOMContentLoaded", Bubbles: true}); err != nil {
+			return err
+		}
+	}
+	if err = h.flushLive(ctx, p); err != nil {
+		return err
+	}
+	if h.message != "" {
+		h.syncChrome(ctx)
+	}
+	return nil
+}
+
+// The fixed header occupies the top of the same OwnFrame surface as the page.
+const contentTop = 82
+
+func (h *browserHost) viewport() (float64, float64, float64, float64) {
+	w, height := h.page.Size()
+	x, y := h.page.Scroll().ScrollOffset()
+	return float64(w), float64(max(0, height-contentTop)), float64(x), float64(y)
+}
+
+func (h *browserHost) flushLive(ctx context.Context, p *livePage) error {
+	if p != h.live || p.runtime.Disposed() || p.runtime.Loop().Generation() != h.assetGen {
+		return nil
+	}
+	outcome, err := p.view.Sync(ctx)
+	if err != nil {
+		return err
+	}
+	if outcome != 0 {
+		p.lastPatch = outcome
+		if outcome == render.PatchRebuilt {
+			p.rebuilds++
+			if p.focus != nil {
+				if box, ok := p.view.Box(p.focus); ok && box.ID != "" {
+					if h.page.Form().FocusID() != box.ID {
+						return h.page.Form().Focus(ctx, box.ID)
+					}
+				} else {
+					p.focus = nil
+					p.edited = false
+					return h.page.Form().Focus(ctx, "")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (h *browserHost) fireLoad(ctx context.Context) {
+	p := h.live
+	if p == nil || p.loaded || p.runtime.Disposed() || (h.docAssets != nil && h.docAssets.inFlight > 0) {
+		return
+	}
+	p.loaded = true
+	_, err := p.runtime.DispatchWindow(ctx, &loop.Event{Type: "load"})
+	if err == nil {
+		err = h.flushLive(ctx, p)
+	}
+	if err != nil {
+		h.message = err.Error()
+	}
+}
+
+func (h *browserHost) tickLive(ctx context.Context) {
+	p := h.live
+	if p == nil || p.runtime.Disposed() {
+		return
+	}
+	h.fireLoad(ctx)
+	p.syncFocus(ctx, h.page.Form().FocusID())
+	w, height := h.page.Size()
+	x, y := h.page.Scroll().ScrollOffset()
+	if w != p.width || height != p.height {
+		p.width, p.height = w, height
+		p.runtime.DispatchWindow(ctx, &loop.Event{Type: "resize"})
+	}
+	if x != p.x || y != p.y {
+		p.x, p.y = x, y
+		p.runtime.DispatchEvent(ctx, p.runtime.Document().Root(), &loop.Event{Type: "scroll", Bubbles: true})
+	}
+	q := p.runtime.Loop()
+	q.Tick()
+	q.RunFrame()
+	if err := h.flushLive(ctx, p); err != nil {
+		h.message = err.Error()
+	}
+}
+
+// OwnFrame consumes one deadline per frame. An asset poll must never postpone
+// an earlier timer, and a pending animation must run on the next frame.
+func (h *browserHost) scheduleFrame() {
+	if h.page == nil {
+		return
+	}
+	var at time.Time
+	poll := h.history.Pending()
+	if d := h.docAssets; d != nil && (d.inFlight > 0 || d.pendingReload || d.pendingRedraw) {
+		poll = true
+	}
+	if p := h.live; p != nil && !p.runtime.Disposed() {
+		q := p.runtime.Loop()
+		if q.HasPendingFrames() {
+			at = time.Now()
+		} else {
+			at, _ = q.NextDeadline()
+		}
+		// These events can originate inside OwnFrame without a shell callback.
+		poll = poll || p.runtime.Registry().Listens("resize", "scroll", "focus", "blur", "change")
+	}
+	// A permanently installed tick causes OwnFrame to poll every 125 ms.
+	// Keep the handler only while there is work or a state change to detect.
+	if need := poll || !at.IsZero(); need != h.page.Probe().Ticking() {
+		if need {
+			h.page.SetTick(h.onTick)
+		} else {
+			h.page.SetTick(nil)
+		}
+	}
+	if !at.IsZero() {
+		h.page.WantFrameAt(at)
+	}
+}
+
+func (p *livePage) syncFocus(ctx context.Context, id string) {
+	n := p.view.ByID(id)
+	if n == p.focus {
+		return
+	}
+	if p.focus != nil {
+		if p.edited {
+			p.runtime.DispatchEvent(ctx, p.focus, &loop.Event{Type: "change", Bubbles: true})
+		}
+		p.runtime.DispatchEvent(ctx, p.focus, &loop.Event{Type: "blur"})
+	}
+	p.edited = false
+	p.focus = n
+	if n != nil {
+		p.runtime.DispatchEvent(ctx, n, &loop.Event{Type: "focus"})
+	}
+}
+
+// OwnFrame maps both keyboard button activation and pointer release to Click.
+// Dispatch only here, never a second time from keydown or Submit.
+func (h *browserHost) activate(ctx context.Context, p *livePage, target *document.Node) error {
+	p.activation++
+	p.syncFocus(ctx, h.page.Form().FocusID())
+	var anchor *document.Node
+	for n := target; n != nil; n = n.Parent() {
+		if n.Tag() == "a" && n.HasAttribute("href") {
+			anchor = n
+			break
+		}
+	}
+	allow, err := p.runtime.DispatchClick(ctx, target)
+	if err != nil {
+		h.message = err.Error()
+		return nil
+	}
+	if err = h.flushLive(ctx, p); err != nil {
+		return err
+	}
+	h.scheduleFrame()
+	if allow && anchor != nil && anchor.Connected() && h.live == p {
+		if href, ok := anchor.GetAttribute("href"); ok {
+			h.follow(href)
+		}
+	}
+	return nil
+}
+
+func (h *browserHost) onKeyUp(ctx context.Context, key string) error {
+	return h.key(ctx, "keyup", key)
+}
+
+func (h *browserHost) key(ctx context.Context, kind, key string) error {
+	p := h.live
+	if p == nil || p.runtime.Disposed() {
+		return nil
+	}
+	p.syncFocus(ctx, h.page.Form().FocusID())
+	if p.focus != nil {
+		switch key {
+		case "space":
+			key = " "
+		case "enter", "numpadenter":
+			key = "Enter"
+		}
+		p.runtime.DispatchEvent(ctx, p.focus, &loop.Event{Type: kind, Key: key, Bubbles: true, Cancelable: true})
+	}
+	h.scheduleFrame()
+	return h.flushLive(ctx, p)
+}
+
+func (h *browserHost) onChange(ctx context.Context, box ownframe.Box) error {
+	p := h.live
+	if p == nil || p.runtime.Disposed() {
+		return nil
+	}
+	n := p.view.ByID(box.ID)
+	if n == nil {
+		return nil
+	}
+	p.syncFocus(ctx, h.page.Form().FocusID())
+	n.SetAttribute("value", h.page.Form().FormValue(box.ID))
+	p.edited = true
+	p.runtime.DispatchEvent(ctx, n, &loop.Event{Type: "input", Bubbles: true})
+	h.scheduleFrame()
+	return h.flushLive(ctx, p)
+}

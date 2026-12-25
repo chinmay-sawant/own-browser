@@ -1,83 +1,26 @@
 package shell
 
 import (
-	"bytes"
-	"context"
 	"image"
 	"image/color"
 	"time"
 
-	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"github.com/chinmay-sawant/ownframe"
 	"github.com/chinmay-sawant/skialess/ebiten/replay"
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
-	"golang.org/x/image/font/gofont/goregular"
 )
 
 const barHeight = 108
 
 type game struct {
 	*reader
-	renderer     replay.Renderer
-	lastDisplay  *ownframe.Display
-	lastFallback image.Image
-	fallbackTex  *ebiten.Image
-	viewport     *ebiten.Image
-	font         *text.GoTextFaceSource
-}
-
-// RunOptions configures the desktop browser window.
-type RunOptions struct {
-	DevTools bool
-}
-
-// Run keeps the browser controls outside the page's paint and input bounds.
-func Run(ctx context.Context) error {
-	return RunWithOptions(ctx, RunOptions{DevTools: true})
-}
-
-// RunWithOptions starts the desktop browser with the given options.
-func RunWithOptions(ctx context.Context, opts RunOptions) error {
-	face, err := text.NewGoTextFaceSource(bytes.NewReader(goregular.TTF))
-	if err != nil {
-		return err
-	}
-	const (
-		initWinW = 1280
-		initH    = 720
-	)
-	pageW := initWinW
-	if opts.DevTools {
-		pageW = initWinW - devDockCalcWidth(initWinW)
-	}
-	r := &reader{
-		ctx:           ctx,
-		winWidth:      initWinW,
-		width:         pageW,
-		height:        initH,
-		focused:       -1,
-		devTools:      opts.DevTools,
-		asyncLayout:   true,
-		assetDebounce: 300 * time.Millisecond,
-		client:        resource.NewClient(),
-		results:       make(chan result, 1),
-		assets:        make(chan resource.Completion, 64),
-		layoutResults: make(chan assetLayoutResult, 4),
-	}
-	defer r.cancelAssets()
-	defer r.history.Stop()
-	r.dev.startMonitor(ctx)
-	defer r.dev.stopMonitor()
-	g := &game{reader: r, font: face}
-	r.submit(homeURL)
-	ebiten.SetWindowTitle("Own Browser")
-	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
-	ebiten.SetWindowSizeLimits(420, 250, -1, -1)
-	ebiten.SetWindowSize(r.winWidth, r.height+barHeight)
-	return ebiten.RunGameWithOptions(g, &ebiten.RunGameOptions{SingleThread: true})
+	renderer    replay.Renderer
+	lastDisplay *ownframe.Display
+	viewport    *ebiten.Image
+	font        *text.GoTextFaceSource
 }
 
 func (g *game) Layout(w, h int) (int, int) {
@@ -145,11 +88,6 @@ func (g *game) Draw(screen *ebiten.Image) {
 					}
 					g.lastDisplay = d
 				}
-				if g.fallbackTex != nil {
-					g.fallbackTex.Deallocate()
-					g.fallbackTex = nil
-					g.lastFallback = nil
-				}
 				if g.dirty {
 					start := time.Now()
 					g.viewport.Fill(color.White)
@@ -159,20 +97,10 @@ func (g *game) Draw(screen *ebiten.Image) {
 					g.dirty = false
 				}
 			} else if fb != nil {
-				if g.lastFallback != fb {
-					if g.fallbackTex != nil {
-						g.fallbackTex.Deallocate()
-					}
-					g.fallbackTex = ebiten.NewImageFromImage(fb)
-					g.lastFallback = fb
-					g.dirty = true
-				}
 				if g.dirty {
 					start := time.Now()
 					g.viewport.Fill(color.White)
-					var fbOp ebiten.DrawImageOptions
-					fbOp.GeoM.Translate(0, -float64(g.scroll))
-					g.viewport.DrawImage(g.fallbackTex, &fbOp)
+					drawFallbackSlice(g.viewport, fb, g.scroll)
 					g.dev.drawDur = time.Since(start)
 					g.dirty = false
 				}
@@ -195,4 +123,34 @@ func (g *game) Draw(screen *ebiten.Image) {
 	}
 	g.toolbar(screen)
 	g.drawDevTools(screen)
+}
+
+// drawFallbackSlice uploads only the visible viewport slice of a tall fallback
+// bitmap so arbitrarily tall pages (e.g. 26,000+ px) never exceed Ebiten's
+// GPU texture atlas limit.
+func drawFallbackSlice(dst *ebiten.Image, src image.Image, scrollY int) {
+	sb := src.Bounds()
+	db := dst.Bounds()
+	view := image.Rect(sb.Min.X, sb.Min.Y+scrollY, sb.Min.X+db.Dx(), sb.Min.Y+scrollY+db.Dy()).Intersect(sb)
+	if view.Empty() {
+		return
+	}
+	type subImager interface {
+		SubImage(r image.Rectangle) image.Image
+	}
+	var sliceImg image.Image
+	if si, ok := src.(subImager); ok {
+		sliceImg = si.SubImage(view)
+	} else {
+		rgba := image.NewRGBA(image.Rect(0, 0, view.Dx(), view.Dy()))
+		for y := range view.Dy() {
+			for x := range view.Dx() {
+				rgba.Set(x, y, src.At(view.Min.X+x, view.Min.Y+y))
+			}
+		}
+		sliceImg = rgba
+	}
+	tex := ebiten.NewImageFromImage(sliceImg)
+	defer tex.Deallocate()
+	dst.DrawImage(tex, nil)
 }

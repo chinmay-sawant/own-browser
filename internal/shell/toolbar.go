@@ -28,13 +28,16 @@ type bookmark struct {
 
 var bookmarks = []bookmark{
 	{Label: "Demo", URL: "https://a.test/start"},
+	{Label: "Interactive", URL: "https://a.test/events"},
 	{Label: "SQLite", URL: "https://sqlite.org/"},
 	{Label: "Go Docs", URL: "https://go.dev/doc/effective_go"},
 	{Label: "Wikipedia", URL: "https://en.wikipedia.org/wiki/Portable_Network_Graphics"},
 	{Label: "Ana de Armas", URL: "https://en.wikipedia.org/wiki/Ana_de_Armas"},
 	{Label: "HN", URL: "https://news.ycombinator.com/"},
-	{Label: "NPR", URL: "https://text.npr.org/"},
+	{Label: "NPR", URL: "https://www.npr.org/"},
+	{Label: "NPR Text", URL: "https://text.npr.org/"},
 	{Label: "Example", URL: "https://example.com/"},
+	{Label: "Google", URL: "https://www.google.com/"},
 }
 
 const (

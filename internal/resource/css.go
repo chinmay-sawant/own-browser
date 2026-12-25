@@ -122,6 +122,9 @@ func RewriteCSS(source string, base *url.URL, replaceURL func(resolved *url.URL)
 	}
 	for _, ref := range info.URLs {
 		replacement := `url("")`
+		if inMaskProperty(source, ref.Start) {
+			replacement = "none"
+		}
 		if replaceURL != nil && ref.URL != nil {
 			if next, ok := replaceURL(ref.URL); ok {
 				replacement = `url("` + escapeCSSString(next) + `")`
@@ -340,6 +343,33 @@ func isIgnoredCSSURL(raw string) bool {
 		return true
 	}
 	return len(raw) >= 5 && strings.EqualFold(raw[:5], "data:")
+}
+
+func inMaskProperty(source string, offset int) bool {
+	if offset <= 0 || offset > len(source) {
+		return false
+	}
+	// Walk back to the ':' starting this declaration value, stopping at ';' or '{'.
+	colon := -1
+	for i := offset - 1; i >= 0; i-- {
+		switch source[i] {
+		case ';', '{', '}':
+			return false
+		case ':':
+			colon = i
+			goto foundColon
+		}
+	}
+foundColon:
+	if colon <= 0 {
+		return false
+	}
+	start := colon
+	for start > 0 && source[start-1] != ';' && source[start-1] != '{' && source[start-1] != '}' {
+		start--
+	}
+	prop := strings.ToLower(strings.TrimSpace(source[start:colon]))
+	return prop == "mask" || prop == "mask-image" || prop == "-webkit-mask" || prop == "-webkit-mask-image"
 }
 
 func isCSSSpace(ch byte) bool {

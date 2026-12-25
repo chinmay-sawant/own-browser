@@ -115,6 +115,8 @@ type Completion struct {
 
 // SchedulerConfig configures lanes and byte budgeting for a Scheduler.
 type SchedulerConfig struct {
+	// Wake signals the window after a completion has been enqueued.
+	Wake             func()
 	StyleConcurrency int
 	MediaConcurrency int
 	Budget           *Budget
@@ -123,6 +125,7 @@ type SchedulerConfig struct {
 // Scheduler coalesces duplicate subresource requests, isolates stylesheet and
 // media concurrency lanes, and delivers generation-tagged completions.
 type Scheduler struct {
+	wake      func()
 	fetcher   AssetFetcher
 	budget    *Budget
 	styleLane chan struct{}
@@ -161,6 +164,7 @@ func NewScheduler(fetcher AssetFetcher, cfg SchedulerConfig) *Scheduler {
 		mediaConc = defaultMediaConcurrency
 	}
 	return &Scheduler{
+		wake:      cfg.Wake,
 		fetcher:   fetcher,
 		budget:    cfg.Budget,
 		styleLane: make(chan struct{}, styleConc),
@@ -331,6 +335,9 @@ func (s *Scheduler) deliver(ctx context.Context, out chan<- Completion, comp Com
 		defer s.wg.Done()
 		select {
 		case out <- comp:
+			if s.wake != nil {
+				s.wake()
+			}
 		case <-ctx.Done():
 		}
 	}()

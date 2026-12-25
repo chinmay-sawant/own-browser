@@ -5,9 +5,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"time"
 
 	"github.com/chinmay-sawant/own-browser/internal/shell"
 )
@@ -24,12 +27,50 @@ func configureGC() {
 	}
 }
 
+func startPprof(ctx context.Context, addr string) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+	go func() {
+		_ = srv.ListenAndServe()
+	}()
+}
+
 func main() {
 	configureGC()
-	dev := flag.Bool("dev", true, "open the docked DevTools sidebar on startup")
+	dev := flag.Bool("dev", false, "open the developer tools dock at startup")
+	perf := flag.Bool("perf", true, "enable pipeline sampling for the devtools Frame tab")
+	addr := flag.String("addr", "127.0.0.1:8145", "debug server listen address when -dev and -perf are set")
+	fps := flag.Int("fps", 0, "desktop present cap: 60/120/144/240, -1/0 uncapped (default)")
+	windowControl := flag.Bool("window-control", true, "draw custom minimize, maximize, and close controls in the titlebar")
 	flag.Parse()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	err := shell.RunWithOptions(ctx, shell.RunOptions{DevTools: *dev})
+	opts := shell.RunOptions{
+		DevTools:      *dev,
+		Perf:          *perf,
+		MaxFPS:        *fps,
+		WindowControl: *windowControl,
+	}
+	if *dev && *perf && *addr != "" {
+		startPprof(ctx, *addr)
+	}
+
+	err := shell.RunWithOptions(ctx, opts)
 	stop()
 	if err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, "own-browser:", err)

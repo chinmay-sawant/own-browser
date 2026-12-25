@@ -1,0 +1,8 @@
+<!doctype html>
+<p id="state" style="width:160px;height:32px">Waiting</p>
+<script>
+  const item = document.getElementById("state");
+  if (item !== document.getElementById("state")) throw Error("identity");
+  item.textContent = "Ready";
+  if (item.textContent !== "Ready") throw Error("stale read");
+</script>

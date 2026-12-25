@@ -24,6 +24,7 @@ func demoURL(u *url.URL) bool { return u.Scheme == "https" && u.Host == "a.test"
 
 func loadDocument(ctx context.Context, client loader, target *url.URL, embedded bool) (navigation.Entry, resource.Discovery, error) {
 	var resp resource.Response
+	var fixture browser.ScriptFixture
 	if embedded {
 		if !demoURL(target) {
 			return navigation.Entry{}, resource.Discovery{}, errors.New("unknown offline address")
@@ -33,7 +34,8 @@ func loadDocument(ctx context.Context, client loader, target *url.URL, embedded 
 			u.Path = "/book/index.html"
 			u.RawPath = ""
 		}
-		body, err := browser.Chapter(u.Path)
+		body, bundled, err := browser.LoadChapter(u.Path)
+		fixture = bundled
 		if err != nil {
 			return navigation.Entry{}, resource.Discovery{}, errors.New("offline page not found")
 		}
@@ -48,7 +50,9 @@ func loadDocument(ctx context.Context, client loader, target *url.URL, embedded 
 	if err := ctx.Err(); err != nil {
 		return navigation.Entry{}, resource.Discovery{}, err
 	}
-	return staticDocument(resp, embedded)
+	entry, disc, err := staticDocument(resp, embedded)
+	entry.Fixture = fixture
+	return entry, disc, err
 }
 
 // Prepare a read-only document. The shell only handles link rectangles and

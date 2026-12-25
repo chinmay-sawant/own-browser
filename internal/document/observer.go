@@ -20,6 +20,7 @@ type MutationRecord struct {
 	RemovedNodes  []*Node
 	AttributeName string
 	OldValue      string
+	HasOldValue   bool // distinguishes a previous empty string from null
 }
 
 // MutationObserver batches DOM mutation records and delivers them when
@@ -136,7 +137,7 @@ func (d *Document) notifyChildListLocked(target *Node, added, removed []*Node) {
 	}
 }
 
-func (d *Document) notifyAttributeLocked(target *Node, attrName, oldVal string) {
+func (d *Document) notifyAttributeLocked(target *Node, attrName, oldVal string, existed bool) {
 	if len(d.observers) == 0 {
 		return
 	}
@@ -149,7 +150,8 @@ func (d *Document) notifyAttributeLocked(target *Node, attrName, oldVal string) 
 				Target:        target,
 				AttributeName: attrName,
 			}
-			if wantOld {
+			if wantOld && existed {
+				rec.HasOldValue = true
 				rec.OldValue = oldVal
 			}
 			obs.records = append(obs.records, rec)
@@ -171,6 +173,7 @@ func (d *Document) notifyCharacterDataLocked(target *Node, oldVal string) {
 				Target: target,
 			}
 			if wantOld {
+				rec.HasOldValue = true
 				rec.OldValue = oldVal
 			}
 			obs.records = append(obs.records, rec)

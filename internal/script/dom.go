@@ -43,13 +43,13 @@ func (r *Runtime) installDOM(ctx context.Context, global ekuma.Value) error {
 	}
 
 	// Node / Element properties on nodeProto.
-	if err := defAccessor(proto, "id", r.nodeGetID, r.nodeSetID); err != nil {
+	if err := defAccessor(proto, "id", r.nodeGetID, r.mutator(r.nodeSetID)); err != nil {
 		return err
 	}
-	if err := defAccessor(proto, "textContent", r.nodeGetTextContent, r.nodeSetTextContent); err != nil {
+	if err := defAccessor(proto, "textContent", r.nodeGetTextContent, r.mutator(r.nodeSetTextContent)); err != nil {
 		return err
 	}
-	if err := defAccessor(proto, "innerHTML", r.nodeGetInnerHTML, r.nodeSetInnerHTML); err != nil {
+	if err := defAccessor(proto, "innerHTML", r.nodeGetInnerHTML, r.mutator(r.nodeSetInnerHTML)); err != nil {
 		return err
 	}
 	if err := defAccessor(proto, "children", r.nodeGetChildren, nil); err != nil {
@@ -82,14 +82,14 @@ func (r *Runtime) installDOM(ctx context.Context, global ekuma.Value) error {
 
 	// Node / Element methods on nodeProto.
 	methods := map[string]ekuma.Func{
-		"appendChild":         r.nodeAppendChild,
-		"insertBefore":        r.nodeInsertBefore,
-		"replaceChild":        r.nodeReplaceChild,
-		"removeChild":         r.nodeRemoveChild,
-		"remove":              r.nodeRemove,
+		"appendChild":         r.mutator(r.nodeAppendChild),
+		"insertBefore":        r.mutator(r.nodeInsertBefore),
+		"replaceChild":        r.mutator(r.nodeReplaceChild),
+		"removeChild":         r.mutator(r.nodeRemoveChild),
+		"remove":              r.mutator(r.nodeRemove),
 		"getAttribute":        r.nodeGetAttribute,
-		"setAttribute":        r.nodeSetAttribute,
-		"removeAttribute":     r.nodeRemoveAttribute,
+		"setAttribute":        r.mutator(r.nodeSetAttribute),
+		"removeAttribute":     r.mutator(r.nodeRemoveAttribute),
 		"hasAttribute":        r.nodeHasAttribute,
 		"querySelector":       r.nodeQuerySelector,
 		"querySelectorAll":    r.nodeQuerySelectorAll,
@@ -104,17 +104,20 @@ func (r *Runtime) installDOM(ctx context.Context, global ekuma.Value) error {
 	}
 
 	// Build the document host object.
-	docObj := r.vm.ValueOf(map[string]any{
+	docObj, err := r.wrapNode(ctx, r.doc.Root())
+	if err != nil {
+		return err
+	}
+	for name, fn := range map[string]ekuma.Value{
 		"getElementById":         r.vm.FuncOf("getElementById", r.docGetElementById),
-		"querySelector":          r.vm.FuncOf("querySelector", r.docQuerySelector),
-		"querySelectorAll":       r.vm.FuncOf("querySelectorAll", r.docQuerySelectorAll),
 		"createElement":          r.vm.FuncOf("createElement", r.docCreateElement),
 		"createTextNode":         r.vm.FuncOf("createTextNode", r.docCreateTextNode),
 		"createDocumentFragment": r.vm.FuncOf("createDocumentFragment", r.docCreateDocumentFragment),
-		"addEventListener":       r.vm.FuncOf("addEventListener", r.nodeAddEventListener),
-		"removeEventListener":    r.vm.FuncOf("removeEventListener", r.nodeRemoveEventListener),
-	})
-	docObj.SetHostData(r.doc.Root())
+	} {
+		if err := docObj.Set(ctx, name, fn); err != nil {
+			return err
+		}
+	}
 
 	if err := defAccessor(docObj, "body", func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
 		return r.wrapNode(ctx, r.doc.Body())
@@ -127,35 +130,25 @@ func (r *Runtime) installDOM(ctx context.Context, global ekuma.Value) error {
 		return err
 	}
 
-	return global.Set(ctx, "document", docObj)
+	if err := global.Set(ctx, "document", docObj); err != nil {
+		return err
+	}
+	return r.installBrowser(ctx)
 }
 
 func (r *Runtime) wrapNode(ctx context.Context, n *document.Node) (ekuma.Value, error) {
 	if n == nil {
 		return ekuma.Null(), nil
 	}
-	key := n.Key()
-
-	r.tableMu.Lock()
-	if existing, ok := r.wrappers[key]; ok {
-		r.tableMu.Unlock()
-		return existing, nil
+	if host, ok := n.HostData().(*eventTarget); ok {
+		return host.wrapper, nil
 	}
-	r.tableMu.Unlock()
-
 	obj, err := r.objectCreate.Invoke(ctx, r.nodeProto)
 	if err != nil {
 		return ekuma.Undefined(), err
 	}
 	obj.SetHostData(n)
-
-	r.tableMu.Lock()
-	if existing, ok := r.wrappers[key]; ok {
-		r.tableMu.Unlock()
-		return existing, nil
-	}
-	r.wrappers[key] = obj
-	r.tableMu.Unlock()
+	n.SetHostData(&eventTarget{wrapper: obj})
 	return obj, nil
 }
 
@@ -209,28 +202,6 @@ func (r *Runtime) docGetElementById(ctx context.Context, this ekuma.Value, args 
 	}
 	n := r.doc.GetElementByID(formatJSValue(args[0]))
 	return r.wrapNode(ctx, n)
-}
-
-func (r *Runtime) docQuerySelector(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
-	if len(args) < 1 {
-		return nil, errors.New("querySelector requires a selector argument")
-	}
-	n, err := r.doc.QuerySelector(formatJSValue(args[0]))
-	if err != nil {
-		return nil, err
-	}
-	return r.wrapNode(ctx, n)
-}
-
-func (r *Runtime) docQuerySelectorAll(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
-	if len(args) < 1 {
-		return nil, errors.New("querySelectorAll requires a selector argument")
-	}
-	nodes, err := r.doc.QuerySelectorAll(formatJSValue(args[0]))
-	if err != nil {
-		return nil, err
-	}
-	return r.wrapNodeSlice(ctx, nodes)
 }
 
 func (r *Runtime) docCreateElement(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
@@ -551,6 +522,21 @@ func (r *Runtime) nodeHasAttribute(ctx context.Context, this ekuma.Value, args [
 	return n.HasAttribute(formatJSValue(args[0])), nil
 }
 
+func (r *Runtime) selectorError(ctx context.Context, err error) error {
+	if !errors.Is(err, document.ErrInvalidSelector) {
+		return err
+	}
+	ctor, err := r.vm.Global().Get(ctx, "SyntaxError")
+	if err != nil {
+		return err
+	}
+	value, err := ctor.New(ctx, "Invalid selector")
+	if err != nil {
+		return err
+	}
+	return &ekuma.ScriptError{Value: value}
+}
+
 func (r *Runtime) nodeQuerySelector(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
 	n, err := requireThisNode(this)
 	if err != nil {
@@ -561,7 +547,7 @@ func (r *Runtime) nodeQuerySelector(ctx context.Context, this ekuma.Value, args 
 	}
 	found, err := n.QuerySelector(formatJSValue(args[0]))
 	if err != nil {
-		return nil, err
+		return nil, r.selectorError(ctx, err)
 	}
 	return r.wrapNode(ctx, found)
 }
@@ -576,7 +562,7 @@ func (r *Runtime) nodeQuerySelectorAll(ctx context.Context, this ekuma.Value, ar
 	}
 	found, err := n.QuerySelectorAll(formatJSValue(args[0]))
 	if err != nil {
-		return nil, err
+		return nil, r.selectorError(ctx, err)
 	}
 	return r.wrapNodeSlice(ctx, found)
 }
@@ -589,26 +575,30 @@ func (r *Runtime) nodeMatches(ctx context.Context, this ekuma.Value, args []ekum
 	if len(args) < 1 {
 		return nil, errors.New("matches requires a selector argument")
 	}
-	return n.Matches(formatJSValue(args[0]))
+	match, err := n.Matches(formatJSValue(args[0]))
+	return match, r.selectorError(ctx, err)
 }
 
 // --- event listener bindings ---
 
-func (r *Runtime) listenerIDFor(fn ekuma.Value, create bool) (uint64, bool) {
-	r.tableMu.Lock()
-	defer r.tableMu.Unlock()
-	for _, slot := range r.listeners {
-		if slot.fn.Equal(fn) {
-			return slot.id, true
+func (r *Runtime) eventTarget(id loop.NodeID) *eventTarget {
+	if id == windowID {
+		return &r.window
+	}
+	if n := r.nodeBySerial(id); n != nil {
+		host, _ := n.HostData().(*eventTarget)
+		return host
+	}
+	return nil
+}
+
+func (h *eventTarget) listenerID(eventType string, capture bool, fn ekuma.Value) uint64 {
+	for id, slot := range h.listeners {
+		if slot.eventType == eventType && slot.capture == capture && slot.fn.Equal(fn) {
+			return id
 		}
 	}
-	if !create {
-		return 0, false
-	}
-	r.nextListenerID++
-	id := r.nextListenerID
-	r.listeners = append(r.listeners, listenerSlot{id: id, fn: fn})
-	return id, true
+	return 0
 }
 
 func parseListenerOptions(ctx context.Context, args []ekuma.Value, idx int) (loop.ListenerOptions, error) {
@@ -636,11 +626,29 @@ func parseListenerOptions(ctx context.Context, args []ekuma.Value, idx int) (loo
 	return opts, nil
 }
 
+func (r *Runtime) listenerTarget(this ekuma.Value) (loop.NodeID, error) {
+	if this.Equal(r.vm.Global()) {
+		return windowID, nil
+	}
+	n, err := requireThisNode(this)
+	if err != nil {
+		return 0, err
+	}
+	return loop.NodeID(n.Key().Serial), nil
+}
+
+func (r *Runtime) wrapTarget(ctx context.Context, id loop.NodeID) (ekuma.Value, error) {
+	if id == windowID {
+		return r.vm.Global(), nil
+	}
+	return r.wrapNode(ctx, r.nodeBySerial(id))
+}
+
 func (r *Runtime) nodeAddEventListener(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
 	if r.Disposed() {
 		return ekuma.Undefined(), nil
 	}
-	n, err := requireThisNode(this)
+	nodeID, err := r.listenerTarget(this)
 	if err != nil {
 		return nil, err
 	}
@@ -654,11 +662,32 @@ func (r *Runtime) nodeAddEventListener(ctx context.Context, this ekuma.Value, ar
 		return nil, err
 	}
 
-	lid, _ := r.listenerIDFor(cb, true)
-	nodeID := loop.NodeID(n.Key().Serial)
+	host := r.eventTarget(nodeID)
+	if host == nil || host.listenerID(evType, opts.Capture, cb) != 0 {
+		return ekuma.Undefined(), nil
+	}
+	if host.listeners == nil {
+		host.listeners = make(map[uint64]listenerSlot)
+	}
+	r.nextListenerID++
+	lid := r.nextListenerID
+	if lid >= r.nextListenerSweep {
+		live := r.reg.PruneTargets(func(id loop.NodeID) bool { return id == windowID || r.nodeBySerial(id) != nil })
+		r.nextListenerSweep = lid + max(256, uint64(live))
+	}
+	host.listeners[lid] = listenerSlot{eventType: evType, capture: opts.Capture, fn: cb}
+	// Capture only the listener ID, never the JS callback or its node.
 	r.reg.AddEventListener(nodeID, evType, lid, func(ev *loop.Event) error {
-		if r.Disposed() {
+		current := r.eventTarget(ev.CurrentTarget)
+		if r.Disposed() || current == nil {
 			return nil
+		}
+		slot, ok := current.listeners[lid]
+		if !ok {
+			return nil
+		}
+		if opts.Once {
+			delete(current.listeners, lid)
 		}
 		callCtx, cancel := r.callbackContext()
 		defer cancel()
@@ -668,19 +697,15 @@ func (r *Runtime) nodeAddEventListener(ctx context.Context, this ekuma.Value, ar
 			r.handleVMError(callCtx, err)
 			return err
 		}
-		thisNode := r.nodeBySerial(ev.CurrentTarget)
-		if thisNode == nil {
-			thisNode = n
-		}
-		thisVal, err := r.wrapNode(callCtx, thisNode)
+		thisVal, err := r.wrapTarget(callCtx, ev.CurrentTarget)
 		if err != nil {
 			r.handleVMError(callCtx, err)
 			return err
 		}
-		if _, err := cb.InvokeWithThis(callCtx, thisVal, evObj); err != nil {
+		if _, err := slot.fn.InvokeWithThis(callCtx, thisVal, evObj); err != nil {
 			r.handleVMError(callCtx, err)
 			if r.opts.OnDiagnostic != nil {
-				r.opts.OnDiagnostic(formatDiagnostic("", err))
+				r.opts.OnDiagnostic(formatDiagnostic(r.sourceURL, err))
 			}
 			return err
 		}
@@ -694,7 +719,7 @@ func (r *Runtime) nodeRemoveEventListener(ctx context.Context, this ekuma.Value,
 	if r.Disposed() {
 		return ekuma.Undefined(), nil
 	}
-	n, err := requireThisNode(this)
+	nodeID, err := r.listenerTarget(this)
 	if err != nil {
 		return nil, err
 	}
@@ -708,25 +733,27 @@ func (r *Runtime) nodeRemoveEventListener(ctx context.Context, this ekuma.Value,
 		return nil, err
 	}
 
-	lid, ok := r.listenerIDFor(cb, false)
-	if !ok {
-		return ekuma.Undefined(), nil
+	if host := r.eventTarget(nodeID); host != nil {
+		if lid := host.listenerID(evType, opts.Capture, cb); lid != 0 {
+			delete(host.listeners, lid)
+			r.reg.RemoveEventListener(nodeID, evType, lid, opts.Capture)
+		}
 	}
-	r.reg.RemoveEventListener(loop.NodeID(n.Key().Serial), evType, lid, opts.Capture)
 	return ekuma.Undefined(), nil
 }
 
 func (r *Runtime) wrapEvent(ctx context.Context, ev *loop.Event) (ekuma.Value, error) {
-	targetVal, err := r.wrapNode(ctx, r.nodeBySerial(ev.Target))
+	targetVal, err := r.wrapTarget(ctx, ev.Target)
 	if err != nil {
 		return ekuma.Undefined(), err
 	}
-	currentVal, err := r.wrapNode(ctx, r.nodeBySerial(ev.CurrentTarget))
+	currentVal, err := r.wrapTarget(ctx, ev.CurrentTarget)
 	if err != nil {
 		return ekuma.Undefined(), err
 	}
 	evObj := r.vm.ValueOf(map[string]any{
 		"type":          ev.Type,
+		"key":           ev.Key,
 		"bubbles":       ev.Bubbles,
 		"cancelable":    ev.Cancelable,
 		"eventPhase":    int(ev.Phase),

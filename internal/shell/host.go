@@ -1,0 +1,795 @@
+package shell
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/chinmay-sawant/own-browser/internal/navigation"
+	"github.com/chinmay-sawant/own-browser/internal/render"
+	"github.com/chinmay-sawant/own-browser/internal/resource"
+	"github.com/chinmay-sawant/own-browser/internal/script"
+	"github.com/chinmay-sawant/ownframe"
+	"github.com/hajimehoshi/ebiten/v2"
+	xhtml "golang.org/x/net/html"
+)
+
+// RunOptions matches own-code's desktop window and DevTools flags.
+type RunOptions struct {
+	DevTools      bool
+	Perf          bool
+	DebugAddr     string
+	MaxFPS        int
+	WindowControl bool
+}
+
+// Run starts the desktop browser with default options.
+func Run(ctx context.Context) error {
+	return RunWithOptions(ctx, RunOptions{
+		Perf:          true,
+		WindowControl: true,
+	})
+}
+
+// RunWithOptions opens the browser using ownframe.RunWithOptions so the window
+// gets ownframe's built-in DevTools dock sidebar, text selection, idle pacing,
+// and optional DebugAddr pprof server — matching own-code.
+func RunWithOptions(ctx context.Context, opts RunOptions) error {
+	h := newBrowserHost(ctx, opts)
+	defer h.close()
+
+	page, err := ownframe.NewWithOptions(ownframe.Config{
+		Title:       "Own Browser",
+		HTML:        h.composeHTML("", ""),
+		StaticHTML:  true,
+		Width:       1280,
+		Height:      720,
+		MinWidth:    480,
+		MinHeight:   320,
+		RetainState: true,
+		DevTools:    opts.DevTools,
+		Perf:        opts.Perf,
+		Theme:       "html {color-scheme: only light !important; min-height: 100vh}",
+	}, ownframe.WithPerf(opts.Perf))
+	if err != nil {
+		return err
+	}
+	h.page = page
+	h.wake = ebiten.ScheduleFrame
+	page.Window().SetDevTools(opts.DevTools)
+	page.Window().SetPerf(opts.Perf)
+	page.Form().SetFormValue("ob-address", homeURL)
+
+	page.Handle(h.handlers())
+
+	// Start loading the bundled start page immediately.
+	h.submit(homeURL)
+
+	winOpts := ownframe.WindowOptions{
+		CustomHeader: opts.WindowControl,
+		PlacementID:  "own-browser",
+		MaxFPS:       opts.MaxFPS,
+		Perf:         opts.Perf,
+		DebugAddr:    opts.DebugAddr,
+	}
+	if opts.WindowControl {
+		winOpts.Draggable = h.isDraggable
+	}
+	return ownframe.RunWithOptions(ctx, page, winOpts)
+}
+
+func (h *browserHost) handlers() ownframe.Handlers {
+	return ownframe.Handlers{
+		Click: h.onClick, Submit: h.onSubmit, OpenLink: h.onOpenLink,
+		KeyDown: h.onKeyDown, KeyUp: h.onKeyUp, Change: h.onChange,
+	}
+}
+
+type browserHost struct {
+	fixtureAssets resource.AssetFetcher
+	live          *livePage
+	wake          func()
+	trust         script.TrustPolicy
+	ctx           context.Context
+	opts          RunOptions
+	page          *ownframe.Page
+	client        *resource.Client
+	history       navigation.History
+	results       chan result
+	assets        chan resource.Completion
+	addressText   string
+	message       string
+	bodyHTML      string
+	pageCSS       string
+	assetGen      uint64
+	assetCancel   context.CancelFunc
+	docAssets     *docAssets
+	assetDebounce time.Duration
+}
+
+func newBrowserHost(ctx context.Context, opts RunOptions) *browserHost {
+	return &browserHost{
+		ctx:           ctx,
+		opts:          opts,
+		client:        resource.NewClient(),
+		results:       make(chan result, 2),
+		assets:        make(chan resource.Completion, 64),
+		addressText:   homeURL,
+		assetDebounce: 300 * time.Millisecond,
+	}
+}
+
+func (h *browserHost) close() {
+	h.disposeLive()
+	h.cancelAssets()
+	h.history.Stop()
+}
+
+func (h *browserHost) cancelAssets() {
+	if h.assetCancel != nil {
+		h.assetCancel()
+		h.assetCancel = nil
+	}
+	if h.docAssets != nil && h.page != nil {
+		for src := range h.docAssets.images {
+			h.page.SetImage(src, nil)
+		}
+	}
+	h.docAssets = nil
+}
+
+func (h *browserHost) isDraggable(x, y int) bool {
+	// Top strip of the custom header bar outside interactive controls.
+	return y >= 0 && y < 10 && x >= 0
+}
+
+func (h *browserHost) submit(raw string) {
+	target, err := navigation.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		h.history.Stop()
+		h.message = err.Error()
+		h.syncChrome(h.ctx)
+		return
+	}
+	h.open(target, demoURL(target), false)
+}
+
+func (h *browserHost) follow(href string) {
+	current, ok := h.history.Current()
+	if !ok {
+		return
+	}
+	u, err := navigation.Resolve(current.Base, href)
+	if err != nil {
+		h.message = err.Error()
+		h.syncChrome(h.ctx)
+		return
+	}
+	h.open(u, current.Embedded && demoURL(u), false)
+}
+
+func (h *browserHost) open(u *url.URL, embedded, reload bool) {
+	h.message = ""
+	h.addressText = u.String()
+	if h.page != nil {
+		h.page.Form().SetFormValue("ob-address", h.addressText)
+	}
+	current, ok := h.history.Current()
+	samePage := ok && embedded == current.Embedded && navigation.SameDocument(u, current.URL)
+	if !reload && samePage && (u.Fragment != "" || current.URL.Fragment != "") {
+		entry, _ := h.history.Fragment(u, h.scrollY(), 0)
+		h.addressText = entry.URL.String()
+		if h.page != nil {
+			h.page.Form().SetFormValue("ob-address", h.addressText)
+			if u.Fragment != "" {
+				if box, ok := h.page.BoxByID(u.Fragment); ok {
+					h.page.ScrollTo(0, max(0, int(box.Y)-84))
+				}
+			}
+		}
+		return
+	}
+	ctx, id := h.history.Begin(h.ctx, reload)
+	h.scheduleFrame()
+	client, results := h.client, h.results
+	wake := h.wake
+	go func() {
+		entry, disc, err := loadDocument(ctx, client, u, embedded)
+		select {
+		case results <- result{id: id, entry: entry, disc: disc, err: err, reload: reload}:
+			if wake != nil {
+				wake()
+			}
+		case <-ctx.Done():
+		}
+	}()
+	h.syncChrome(h.ctx)
+}
+
+func (h *browserHost) onClick(ctx context.Context, box ownframe.Box) error {
+	if p := h.live; p != nil && !p.runtime.Disposed() {
+		if target := p.view.Target(box); target != nil {
+			return h.activate(ctx, p, target)
+		}
+	}
+	switch box.Action {
+	case "nav-home":
+		h.submit(homeURL)
+	case "nav-back":
+		h.move(ctx, -1)
+	case "nav-forward":
+		h.move(ctx, 1)
+	case "nav-reload":
+		if h.history.Pending() {
+			h.history.Stop()
+			h.message = ""
+			h.syncChrome(ctx)
+			return nil
+		}
+		if e, ok := h.history.Current(); ok {
+			h.open(e.URL, e.Embedded, true)
+		}
+	case "nav-go":
+		h.submit(h.page.Form().FormValue("ob-address"))
+	case "nav-dev":
+		h.page.Window().SetDevTools(!h.page.Window().DevTools())
+		h.syncChrome(ctx)
+	case "win-min":
+		h.page.Window().Minimize()
+	case "win-max":
+		h.page.Window().ToggleMaximize()
+		h.syncChrome(ctx)
+	case "win-close":
+		h.page.Window().Close()
+	default:
+		if idxStr, ok := strings.CutPrefix(box.Action, "bookmark:"); ok {
+			if idx, err := strconv.Atoi(idxStr); err == nil && idx >= 0 && idx < len(bookmarks) {
+				h.submit(bookmarks[idx].URL)
+			}
+		}
+	}
+	return nil
+}
+
+func (h *browserHost) onSubmit(_ context.Context) error {
+	if h.live != nil && h.page.Form().FocusID() != "ob-address" {
+		return nil
+	}
+	h.submit(h.page.Form().FormValue("ob-address"))
+	return nil
+}
+
+func (h *browserHost) onOpenLink(_ context.Context, target *url.URL) error {
+	if target == nil {
+		return nil
+	}
+	h.follow(target.String())
+	return nil
+}
+
+func (h *browserHost) onKeyDown(ctx context.Context, key string) error {
+	// OwnFrame prefixes arrow keys, but sends letter keys without modifiers.
+	if (key == "l" || key == "r") && (ebiten.IsKeyPressed(ebiten.KeyControl) || ebiten.IsKeyPressed(ebiten.KeyMeta)) {
+		key = "ctrl+" + key
+	}
+	switch key {
+	case "ctrl+l", "meta+l":
+		if err := h.page.Form().Focus(ctx, "ob-address"); err != nil {
+			return err
+		}
+		return h.page.Edit().SelectAll(ctx)
+	case "alt+left", "alt+arrowleft":
+		h.move(ctx, -1)
+	case "alt+right", "alt+arrowright":
+		h.move(ctx, 1)
+	case "alt+home":
+		h.submit(homeURL)
+	case "ctrl+r", "meta+r", "f5":
+		if e, ok := h.history.Current(); ok {
+			h.open(e.URL, e.Embedded, true)
+		}
+	case "escape":
+		if h.history.Pending() {
+			h.history.Stop()
+			h.message = ""
+			h.syncChrome(ctx)
+		}
+	default:
+		return h.key(ctx, "keydown", key)
+	}
+	return nil
+}
+
+func (h *browserHost) scrollY() int {
+	if h.page == nil {
+		return 0
+	}
+	_, y := h.page.Scroll().ScrollOffset()
+	return y
+}
+
+func (h *browserHost) move(ctx context.Context, delta int) {
+	entry, ok := h.history.Peek(delta)
+	if !ok {
+		return
+	}
+	h.history.Move(delta, h.scrollY())
+	h.showEntry(ctx, entry, resource.Discovery{})
+}
+
+func (h *browserHost) onTick(ctx context.Context) error {
+	for {
+		select {
+		case res := <-h.results:
+			h.finish(ctx, res)
+		default:
+			goto drainAssets
+		}
+	}
+drainAssets:
+	h.drainAssets(ctx)
+	h.tickLive(ctx)
+	h.scheduleFrame()
+	return nil
+}
+
+func (h *browserHost) finish(ctx context.Context, res result) {
+	if !h.history.Accepts(res.id) {
+		return
+	}
+	if res.err != nil {
+		h.history.Stop()
+		h.message = res.err.Error()
+		if cur, ok := h.history.Current(); ok {
+			h.addressText = cur.URL.String()
+			h.page.Form().SetFormValue("ob-address", h.addressText)
+		}
+		h.syncChrome(ctx)
+		return
+	}
+	if h.history.Commit(res.id, res.entry, h.scrollY()) {
+		h.showEntry(ctx, res.entry, res.disc)
+	}
+}
+
+func (h *browserHost) showEntry(ctx context.Context, entry navigation.Entry, disc resource.Discovery) {
+	h.disposeLive()
+	h.cancelAssets()
+	h.assetGen++
+	h.message = ""
+	if entry.Status >= 400 {
+		h.message = fmt.Sprintf("HTTP %d", entry.Status)
+	}
+	h.addressText = entry.URL.String()
+	h.page.Form().SetFormValue("ob-address", h.addressText)
+
+	if entry.Embedded {
+		if err := h.startLive(ctx, entry); err != nil {
+			h.disposeLive()
+			h.message = err.Error()
+		}
+	}
+	if h.live == nil {
+		h.bodyHTML, h.pageCSS = splitHTMLBodyAndStyle(entry.HTML, entry.Base)
+		h.renderComposed(ctx)
+	}
+	h.page.ScrollTo(0, entry.Scroll)
+	h.startHostAssets(entry, disc)
+	h.fireLoad(ctx)
+	h.scheduleFrame()
+}
+
+func (h *browserHost) startHostAssets(entry navigation.Entry, disc resource.Discovery) {
+	var fetcher resource.AssetFetcher = h.client
+	if entry.Embedded {
+		fetcher = h.fixtureAssets
+	}
+	if fetcher == nil || entry.URL == nil {
+		return
+	}
+	hasExternal := false
+	for _, s := range disc.Stylesheets {
+		if !s.Inline && s.URL != nil {
+			hasExternal = true
+			break
+		}
+	}
+	if !hasExternal {
+		for _, img := range disc.Images {
+			if img.URL != nil {
+				hasExternal = true
+				break
+			}
+		}
+	}
+	if !hasExternal {
+		return
+	}
+	ctx, cancel := context.WithCancel(h.ctx)
+	h.assetCancel = cancel
+	baseURL := entry.Base
+	if baseURL == nil {
+		baseURL = entry.URL
+	}
+	budget := resource.NewBudget(docBudgetBytes)
+	d := &docAssets{
+		ctx:          ctx,
+		gen:          h.assetGen,
+		policy:       entry.URL.Scheme + "://" + entry.URL.Host,
+		baseURL:      baseURL,
+		baseHTML:     entry.BaseHTML,
+		lastGoodHTML: entry.HTML,
+		budget:       budget,
+		scheduler: resource.NewScheduler(fetcher, resource.SchedulerConfig{
+			Wake:             h.wake,
+			StyleConcurrency: 4,
+			MediaConcurrency: 4,
+			Budget:           budget,
+		}),
+		slots:          resource.NewStylesheetSlots(disc.Stylesheets),
+		out:            h.assets,
+		styleSlots:     make(map[string][]int),
+		images:         make(map[string]render.VerifiedImage),
+		scheduledFonts: make(map[string]bool),
+		fontURIs:       make(map[string]string),
+	}
+	h.docAssets = d
+
+	for i, spec := range disc.Stylesheets {
+		if spec.Inline || spec.URL == nil {
+			continue
+		}
+		d.scheduleStyle(i, spec.URL)
+	}
+	seenImg := make(map[string]bool, len(disc.Images))
+	for _, img := range disc.Images {
+		if img.URL == nil {
+			continue
+		}
+		keyURL := img.URL.String()
+		if seenImg[keyURL] {
+			continue
+		}
+		seenImg[keyURL] = true
+		d.inFlight++
+		d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindImage), img.URL, render.DefaultImageLimits.MaxBytes, d.out)
+	}
+
+}
+
+func (h *browserHost) drainAssets(ctx context.Context) {
+	for {
+		select {
+		case comp := <-h.assets:
+			if comp.Generation != h.assetGen || h.docAssets == nil || h.docAssets.gen != comp.Generation {
+				continue
+			}
+			if h.docAssets.inFlight > 0 {
+				h.docAssets.inFlight--
+			}
+			reload, redraw := h.docAssets.apply(h.page, comp)
+			if reload {
+				h.docAssets.pendingReload = true
+			}
+			if redraw {
+				h.docAssets.pendingRedraw = true
+			}
+		default:
+			goto flush
+		}
+	}
+flush:
+	d := h.docAssets
+	if d == nil || (!d.pendingReload && !d.pendingRedraw) {
+		return
+	}
+	now := time.Now()
+	debounce := h.assetDebounce
+	if h.page != nil && h.page.Probe().Display() == nil {
+		// Fallback bitmap pages rasterize a full-document NRGBA canvas on every
+		// Redraw; coalesce aggressively while assets are still arriving.
+		debounce = max(debounce, 1500*time.Millisecond)
+	}
+	if debounce > 0 && d.inFlight > 0 && !d.lastFlush.IsZero() && now.Sub(d.lastFlush) < debounce {
+		return
+	}
+	needReload := d.pendingReload
+	needRedraw := d.pendingRedraw
+	d.pendingReload = false
+	d.pendingRedraw = false
+	d.lastFlush = now
+
+	if needReload {
+		assembled := d.slots.Assemble()
+		rewritten := resource.RewriteCSS(assembled, d.baseURL, func(resolved *url.URL) (string, bool) {
+			if resolved == nil {
+				return "", false
+			}
+			uri, ok := d.fontURIs[resolved.String()]
+			return uri, ok
+		})
+		h.pageCSS = rewritten
+		h.renderComposed(ctx)
+	} else if needRedraw {
+		if err := h.page.Redraw(ctx); err != nil {
+			h.message = err.Error()
+		}
+	}
+}
+
+func (h *browserHost) syncChrome(ctx context.Context) {
+	if h.page == nil {
+		return
+	}
+	h.renderComposed(ctx)
+}
+
+func (h *browserHost) renderComposed(ctx context.Context) {
+	if h.page == nil {
+		return
+	}
+	if h.live != nil {
+		h.bodyHTML, h.pageCSS = splitHTMLBodyAndStyle(h.live.view.Source(), h.live.base)
+	}
+	full := h.composeHTML(h.bodyHTML, h.pageCSS)
+	if len(full) > ownframe.MaxSourceSize {
+		h.message = "page exceeds renderer source limit"
+		full = h.composeHTML(h.bodyHTML, "")
+	}
+	if err := h.page.Load(ctx, full, ownframe.LoadOptions{StaticHTML: true, ReplaceCurrent: true}); err != nil {
+		h.message = err.Error()
+	}
+}
+
+func (h *browserHost) composeHTML(bodyHTML, pageCSS string) string {
+	var b strings.Builder
+	b.Grow(len(bodyHTML) + len(pageCSS) + 6144)
+	b.WriteString(`<!doctype html><html><head><meta charset="utf-8"><title>Own Browser</title>`)
+	if pageCSS != "" {
+		b.WriteString(`<style>`)
+		b.WriteString(strings.ReplaceAll(pageCSS, "</style", "<\\/style"))
+		b.WriteString(`</style>`)
+	}
+	b.WriteString(`<style>`)
+	b.WriteString(browserChromeCSS)
+	b.WriteString(`</style></head><body><header id="ob-chrome">`)
+
+	backClass := "ob-icon-btn"
+	if !h.history.CanBack() {
+		backClass += " ob-off"
+	}
+	fwdClass := "ob-icon-btn"
+	if !h.history.CanForward() {
+		fwdClass += " ob-off"
+	}
+	devClass := "ob-icon-btn"
+	if h.page != nil && h.page.Window().DevTools() {
+		devClass += " ob-active"
+	}
+	maximized := h.page != nil && h.page.Window().Maximized()
+
+	b.WriteString(`<div id="ob-nav">`)
+	b.WriteString(`<button id="ob-home" class="ob-icon-btn" data-action="nav-home" type="button" title="Home (Alt+Home)" aria-label="Home">` + svgHome + `</button>`)
+	b.WriteString(`<button id="ob-back" class="` + backClass + `" data-action="nav-back" type="button" title="Back (Alt+Left)" aria-label="Back">` + svgBack + `</button>`)
+	b.WriteString(`<button id="ob-forward" class="` + fwdClass + `" data-action="nav-forward" type="button" title="Forward (Alt+Right)" aria-label="Forward">` + svgForward + `</button>`)
+	if h.history.Pending() {
+		b.WriteString(`<button id="ob-reload" class="ob-icon-btn ob-stop" data-action="nav-reload" type="button" title="Stop (Esc)" aria-label="Stop">` + svgStop + `</button>`)
+	} else {
+		b.WriteString(`<button id="ob-reload" class="ob-icon-btn" data-action="nav-reload" type="button" title="Reload (Ctrl+R)" aria-label="Reload">` + svgReload + `</button>`)
+	}
+
+	b.WriteString(`<div id="ob-addr-wrap">`)
+	if cur, ok := h.history.Current(); ok && cur.Embedded {
+		b.WriteString(`<span class="ob-scheme" title="Offline demo">` + svgOffline + `</span>`)
+	} else {
+		b.WriteString(`<span class="ob-scheme" title="HTTPS">` + svgLock + `</span>`)
+	}
+	b.WriteString(`<input id="ob-address" type="text" value="`)
+	b.WriteString(html.EscapeString(h.addressText))
+	b.WriteString(`">`)
+	b.WriteString(`<button id="ob-go" class="ob-go-btn" data-action="nav-go" type="button" title="Open address" aria-label="Go">` + svgGo + `</button>`)
+	b.WriteString(`</div>`)
+
+	b.WriteString(`<button id="ob-dev" class="` + devClass + `" data-action="nav-dev" type="button" title="Toggle DevTools (F12)" aria-label="DevTools">` + svgDevTools + `</button>`)
+
+	if h.opts.WindowControl {
+		b.WriteString(`<div id="ob-win-controls">`)
+		b.WriteString(`<button id="ob-win-min" class="ob-win-btn" data-action="win-min" type="button" title="Minimize" aria-label="Minimize">` + svgWinMin + `</button>`)
+		if maximized {
+			b.WriteString(`<button id="ob-win-max" class="ob-win-btn" data-action="win-max" type="button" title="Restore" aria-label="Restore">` + svgWinRestore + `</button>`)
+		} else {
+			b.WriteString(`<button id="ob-win-max" class="ob-win-btn" data-action="win-max" type="button" title="Maximize" aria-label="Maximize">` + svgWinMax + `</button>`)
+		}
+		b.WriteString(`<button id="ob-win-close" class="ob-win-btn ob-win-close" data-action="win-close" type="button" title="Close" aria-label="Close">` + svgWinClose + `</button>`)
+		b.WriteString(`</div>`)
+	}
+	b.WriteString(`</div>`)
+
+	b.WriteString(`<div id="ob-bookmarks">`)
+	for i, bm := range bookmarks {
+		idx := strconv.Itoa(i)
+		b.WriteString(`<button id="ob-bm-`)
+		b.WriteString(idx)
+		b.WriteString(`" class="ob-bm" data-action="bookmark:`)
+		b.WriteString(idx)
+		b.WriteString(`" type="button" title="`)
+		b.WriteString(html.EscapeString(bm.URL))
+		b.WriteString(`">` + svgBookmark + `<span>`)
+		b.WriteString(html.EscapeString(bm.Label))
+		b.WriteString(`</span></button>`)
+	}
+	if h.message != "" {
+		b.WriteString(`<span class="ob-msg">`)
+		b.WriteString(html.EscapeString(h.message))
+		b.WriteString(`</span>`)
+	} else if h.history.Pending() {
+		b.WriteString(`<span class="ob-status">Loading&#8230;</span>`)
+	} else if cur, ok := h.history.Current(); ok {
+		b.WriteString(`<span class="ob-status">`)
+		if cur.Embedded {
+			b.WriteString(`Offline`)
+		} else {
+			b.WriteString(html.EscapeString(cur.URL.Host))
+		}
+		b.WriteString(`</span>`)
+	}
+	b.WriteString(`</div></header><main id="ob-content">`)
+	b.WriteString(bodyHTML)
+	b.WriteString(`</main></body></html>`)
+	return b.String()
+}
+
+func splitHTMLBodyAndStyle(docHTML string, base *url.URL) (bodyHTML, cssText string) {
+	if docHTML == "" {
+		return "", ""
+	}
+	doc, err := xhtml.Parse(strings.NewReader(docHTML))
+	if err != nil {
+		return docHTML, ""
+	}
+	var css strings.Builder
+	var bodyNode *xhtml.Node
+	var walk func(*xhtml.Node)
+	walk = func(n *xhtml.Node) {
+		if n.Type == xhtml.ElementNode {
+			switch n.Data {
+			case "style":
+				for c := n.FirstChild; c != nil; c = c.NextSibling {
+					if c.Type == xhtml.TextNode {
+						css.WriteString(c.Data)
+						css.WriteByte('\n')
+					}
+				}
+				return
+			case "body":
+				bodyNode = n
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	if bodyNode == nil {
+		return docHTML, css.String()
+	}
+	// Resolve relative <a href="..."> against base so ownframe's OpenLink
+	// receives every relative, root-relative, and #fragment link click.
+	if base != nil {
+		var resolveLinks func(*xhtml.Node)
+		resolveLinks = func(n *xhtml.Node) {
+			if n.Type == xhtml.ElementNode && n.Data == "a" {
+				for i, a := range n.Attr {
+					if a.Key == "href" {
+						if resolved, err := navigation.Resolve(base, a.Val); err == nil {
+							n.Attr[i].Val = resolved.String()
+						}
+						break
+					}
+				}
+			}
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				resolveLinks(c)
+			}
+		}
+		resolveLinks(bodyNode)
+	}
+	var out strings.Builder
+	for c := bodyNode.FirstChild; c != nil; c = c.NextSibling {
+		_ = xhtml.Render(&out, c)
+	}
+	return out.String(), css.String()
+}
+
+const (
+	svgHome       = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.5 8 2.8l5.5 4.7"/><path d="M4.2 6.8V13h7.6V6.8"/></svg>`
+	svgBack       = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.2 5.2 8l4.8 4.8"/></svg>`
+	svgForward    = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.2 10.8 8 6 12.8"/></svg>`
+	svgReload     = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.4-3.5"/><path d="M13 2.8v2.7h-2.7"/></svg>`
+	svgStop       = `<svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>`
+	svgLock       = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>`
+	svgOffline    = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10v7H3z"/><path d="M6 11.5v2h4v-2"/></svg>`
+	svgGo         = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10"/><path d="M9 4l4 4-4 4"/></svg>`
+	svgDevTools   = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4.5 2 8l3.5 3.5"/><path d="M10.5 4.5 14 8l-3.5 3.5"/><path d="M9.2 3.2 6.8 12.8"/></svg>`
+	svgBookmark   = `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h8v11L8 10.6 4 13.5z"/></svg>`
+	svgWinMin     = `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2 6h8"/></svg>`
+	svgWinMax     = `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="1.8" y="1.8" width="8.4" height="8.4" rx="0.5"/></svg>`
+	svgWinRestore = `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="3.4" y="1.8" width="6.8" height="6.8" rx="0.5"/><path d="M1.8 3.6V10.2h6.6" stroke-width="1.3"/></svg>`
+	svgWinClose   = `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="m2.5 2.5 7 7m0-7-7 7"/></svg>`
+)
+
+const browserChromeCSS = `
+html { scroll-padding-top: 78px !important; scrollbar-width: auto !important; scrollbar-color: #8ea3b2 #edf2f6 !important; }
+html, body { margin: 0; padding: 0; background: #ffffff; }
+#ob-chrome, #ob-chrome * { box-sizing: border-box !important; font-family: sans-serif !important; }
+#ob-chrome {
+  position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; z-index: 999999 !important;
+  background: #edf2f6 !important; border-bottom: 1px solid #c6d3dc !important;
+  color: #1f3343 !important; padding: 8px 10px 6px 10px !important; margin: 0 !important;
+}
+#ob-nav {
+  display: flex !important; align-items: center !important; gap: 6px !important;
+  margin: 0 0 6px 0 !important; padding: 0 !important; height: 32px !important;
+}
+#ob-chrome .ob-icon-btn {
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  width: 30px !important; height: 30px !important; padding: 0 !important; margin: 0 !important;
+  border: 1px solid transparent !important; border-radius: 6px !important;
+  background: transparent !important; color: #1f3343 !important; cursor: pointer !important;
+}
+#ob-chrome .ob-icon-btn:hover { background: #dce7ef !important; border-color: #c6d3dc !important; }
+#ob-chrome .ob-icon-btn.ob-off { color: #9ab0bf !important; }
+#ob-chrome .ob-icon-btn.ob-active { background: #155c73 !important; color: #ffffff !important; border-color: #155c73 !important; }
+#ob-chrome .ob-icon-btn.ob-stop { color: #a73620 !important; }
+#ob-addr-wrap {
+  flex: 1 !important; display: flex !important; align-items: center !important;
+  height: 30px !important; background: #ffffff !important;
+  border: 1px solid #c6d3dc !important; border-radius: 15px !important;
+  padding: 0 4px 0 10px !important; gap: 6px !important;
+}
+#ob-chrome .ob-scheme {
+  display: inline-flex !important; align-items: center !important; color: #155c73 !important;
+}
+#ob-address {
+  flex: 1 !important; height: 24px !important; padding: 0 4px !important; margin: 0 !important;
+  border: none !important; outline: none !important; background: transparent !important;
+  color: #1f3343 !important; font-size: 13px !important; line-height: 24px !important;
+}
+#ob-chrome .ob-go-btn {
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  width: 24px !important; height: 24px !important; padding: 0 !important; margin: 0 !important;
+  border: none !important; border-radius: 12px !important;
+  background: #155c73 !important; color: #ffffff !important; cursor: pointer !important;
+}
+#ob-win-controls {
+  display: inline-flex !important; align-items: center !important; gap: 2px !important;
+  margin-left: 6px !important; padding-left: 6px !important; border-left: 1px solid #c6d3dc !important;
+}
+#ob-chrome .ob-win-btn {
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  width: 30px !important; height: 28px !important; padding: 0 !important; margin: 0 !important;
+  border: none !important; border-radius: 5px !important;
+  background: transparent !important; color: #1f3343 !important; cursor: pointer !important;
+}
+#ob-chrome .ob-win-btn:hover { background: #dce7ef !important; }
+#ob-chrome .ob-win-btn.ob-win-close:hover { background: #e81123 !important; color: #ffffff !important; }
+#ob-bookmarks {
+  display: flex !important; align-items: center !important; flex-wrap: nowrap !important;
+  gap: 6px !important; overflow: hidden !important; height: 24px !important;
+}
+#ob-chrome .ob-bm {
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  gap: 4px !important; height: 22px !important; padding: 0 9px !important; margin: 0 !important;
+  border: 1px solid #c6d3dc !important; border-radius: 11px !important;
+  background: #ffffff !important; color: #1f3343 !important; font-size: 11px !important;
+  line-height: 22px !important; cursor: pointer !important; white-space: nowrap !important;
+}
+#ob-chrome .ob-bm:hover { background: #cfe4f0 !important; border-color: #155c73 !important; color: #155c73 !important; }
+#ob-chrome .ob-status { margin-left: auto !important; color: #5a7081 !important; font-size: 11px !important; white-space: nowrap !important; }
+#ob-chrome .ob-msg { margin-left: auto !important; color: #a73620 !important; font-size: 11px !important; white-space: nowrap !important; }
+#ob-content { padding-top: 82px; }
+`

@@ -357,9 +357,10 @@ func (l *Loop) clearQueues() {
 	for _, e := range l.timers {
 		e.index = -1
 	}
-	l.timers = l.timers[:0]
+	clear(l.timers)
+	l.timers = nil
 	clear(l.timerByID)
-	l.microtasks = l.microtasks[:0]
+	l.microtasks = nil
 	l.frames.order = l.frames.order[:0]
 	clear(l.frames.live)
 	l.activations.Reset()
@@ -408,7 +409,7 @@ func (l *Loop) DrainMicrotasks() int {
 			break
 		}
 		if ran >= limit {
-			l.microtasks = l.microtasks[:0]
+			l.microtasks = nil
 			l.ReportError(ErrMicrotaskLimit)
 			break
 		}

@@ -5,6 +5,8 @@ package script
 import (
 	"errors"
 	"sync/atomic"
+
+	browser "github.com/chinmay-sawant/own-browser"
 )
 
 var (
@@ -17,23 +19,8 @@ var (
 	ErrDisposed = errors.New("script: runtime is disposed")
 )
 
-// TrustedCapability authorizes a document to create and run a JavaScript VM.
-// The unexported field prevents callers outside trusted loaders from forging
-// a valid capability; the zero value is always untrusted.
-type TrustedCapability struct {
-	trusted bool
-}
-
-// Trusted reports whether this capability authorizes script execution.
-func (c TrustedCapability) Trusted() bool {
-	return c.trusted
-}
-
-// IssueEmbeddedCapability issues a TrustedCapability for embedded trusted
-// fixture documents.
-func IssueEmbeddedCapability() TrustedCapability {
-	return TrustedCapability{trusted: true}
-}
+// TrustedCapability can only originate from the embedded fixture loader.
+type TrustedCapability = browser.ScriptFixture
 
 // TrustPolicy tracks script VM creations across documents so callers and tests
 // can verify that untrusted (network or redirected) documents never allocate a VM.

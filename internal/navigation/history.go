@@ -3,6 +3,8 @@ package navigation
 import (
 	"context"
 	"net/url"
+
+	browser "github.com/chinmay-sawant/own-browser"
 )
 
 // Entry holds the final response URL and the document's effective link base.
@@ -13,6 +15,7 @@ type Entry struct {
 	Scroll      int
 	Status      int
 	Embedded    bool
+	Fixture     browser.ScriptFixture
 }
 
 // The shell and loaders may edit their URL copies without rewriting history.

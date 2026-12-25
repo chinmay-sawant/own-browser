@@ -36,6 +36,7 @@ func (p Phase) String() string {
 // Event represents a DOM event dispatched along a node path.
 type Event struct {
 	Type          string
+	Key           string // KeyboardEvent.key, empty for non-keyboard events
 	Bubbles       bool
 	Cancelable    bool
 	Target        NodeID
@@ -103,6 +104,18 @@ func NewListenerRegistry() *ListenerRegistry {
 	}
 }
 
+// Listens reports whether any registered target needs one of the named events.
+func (r *ListenerRegistry) Listens(types ...string) bool {
+	for k := range r.listeners {
+		for _, name := range types {
+			if k.eventType == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // AddEventListener registers fn for (node, eventType). Duplicate registrations
 // with the same (node, eventType, listenerID, opts.Capture) are ignored.
 func (r *ListenerRegistry) AddEventListener(
@@ -161,6 +174,20 @@ func (r *ListenerRegistry) RemoveEventListener(
 			return
 		}
 	}
+}
+
+// PruneTargets drops registrations for garbage-collected targets and returns
+// the number of remaining node/type pairs.
+func (r *ListenerRegistry) PruneTargets(alive func(NodeID) bool) int {
+	for key, entries := range r.listeners {
+		if !alive(key.node) {
+			for _, entry := range entries {
+				entry.removed = true
+			}
+			delete(r.listeners, key)
+		}
+	}
+	return len(r.listeners)
 }
 
 // Clear removes all registered listeners, marking them removed so any in-flight

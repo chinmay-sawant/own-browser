@@ -8,11 +8,21 @@ import (
 	"testing"
 	"time"
 
+	browser "github.com/chinmay-sawant/own-browser"
 	"github.com/chinmay-sawant/own-browser/internal/document"
 	"github.com/chinmay-sawant/own-browser/internal/loop"
 	"github.com/chinmay-sawant/own-browser/internal/render"
 	"github.com/chinmay-sawant/ownframe"
 )
+
+func testCapability(t *testing.T) TrustedCapability {
+	t.Helper()
+	_, cap, err := browser.LoadChapter("/d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cap
+}
 
 const fixtureD1HTML = `<!doctype html>
 <p id="state" style="width:160px;height:32px">Waiting</p>
@@ -113,7 +123,7 @@ func TestInlineText(t *testing.T) {
 	policy := NewTrustPolicy()
 	evLoop := loop.New(1, loop.NewFakeClock(time.Unix(0, 0)))
 	reg := loop.NewListenerRegistry()
-	rt, err := NewRuntime(IssueEmbeddedCapability(), doc, evLoop, reg, policy, Options{})
+	rt, err := NewRuntime(testCapability(t), doc, evLoop, reg, policy, Options{})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
 	}
@@ -210,7 +220,7 @@ func TestScriptTrust(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse embedded doc: %v", err)
 	}
-	rt, err := NewRuntime(IssueEmbeddedCapability(), embDoc, loop.New(3, nil), loop.NewListenerRegistry(), policy, Options{})
+	rt, err := NewRuntime(testCapability(t), embDoc, loop.New(3, nil), loop.NewListenerRegistry(), policy, Options{})
 	if err != nil {
 		t.Fatalf("embedded NewRuntime: %v", err)
 	}
@@ -232,7 +242,7 @@ func TestCancelledVM(t *testing.T) {
 	policy := NewTrustPolicy()
 
 	doc1, _ := document.Parse(`<!doctype html><p id="out">init</p>`)
-	rt1, err := NewRuntime(IssueEmbeddedCapability(), doc1, loop.New(1, nil), loop.NewListenerRegistry(), policy, Options{})
+	rt1, err := NewRuntime(testCapability(t), doc1, loop.New(1, nil), loop.NewListenerRegistry(), policy, Options{})
 	if err != nil {
 		t.Fatalf("NewRuntime 1: %v", err)
 	}
@@ -253,7 +263,7 @@ func TestCancelledVM(t *testing.T) {
 
 	// Create a fresh VM and verify clean execution with no leaked globals.
 	doc2, _ := document.Parse(`<!doctype html><p id="out">fresh</p>`)
-	rt2, err := NewRuntime(IssueEmbeddedCapability(), doc2, loop.New(2, nil), loop.NewListenerRegistry(), policy, Options{})
+	rt2, err := NewRuntime(testCapability(t), doc2, loop.New(2, nil), loop.NewListenerRegistry(), policy, Options{})
 	if err != nil {
 		t.Fatalf("NewRuntime 2: %v", err)
 	}
@@ -277,7 +287,7 @@ func TestFreshVMPerDocument(t *testing.T) {
 	policy := NewTrustPolicy()
 
 	doc1, _ := document.Parse(`<!doctype html><p>one</p>`)
-	rt1, err := NewRuntime(IssueEmbeddedCapability(), doc1, loop.New(1, nil), loop.NewListenerRegistry(), policy, Options{})
+	rt1, err := NewRuntime(testCapability(t), doc1, loop.New(1, nil), loop.NewListenerRegistry(), policy, Options{})
 	if err != nil {
 		t.Fatalf("NewRuntime 1: %v", err)
 	}
@@ -287,7 +297,7 @@ func TestFreshVMPerDocument(t *testing.T) {
 	rt1.Dispose()
 
 	doc2, _ := document.Parse(`<!doctype html><p>two</p>`)
-	rt2, err := NewRuntime(IssueEmbeddedCapability(), doc2, loop.New(2, nil), loop.NewListenerRegistry(), policy, Options{})
+	rt2, err := NewRuntime(testCapability(t), doc2, loop.New(2, nil), loop.NewListenerRegistry(), policy, Options{})
 	if err != nil {
 		t.Fatalf("NewRuntime 2: %v", err)
 	}
@@ -308,7 +318,7 @@ func TestExceptionAllowsNextScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := NewRuntime(IssueEmbeddedCapability(), doc, loop.New(1, nil), loop.NewListenerRegistry(), NewTrustPolicy(), Options{})
+	rt, err := NewRuntime(testCapability(t), doc, loop.New(1, nil), loop.NewListenerRegistry(), NewTrustPolicy(), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +355,7 @@ func TestExceptionAllowsNextScript(t *testing.T) {
 func TestConsoleBounded(t *testing.T) {
 	ctx := t.Context()
 	doc, _ := document.Parse(`<!doctype html><p>log</p>`)
-	rt, err := NewRuntime(IssueEmbeddedCapability(), doc, loop.New(1, nil), loop.NewListenerRegistry(), NewTrustPolicy(), Options{
+	rt, err := NewRuntime(testCapability(t), doc, loop.New(1, nil), loop.NewListenerRegistry(), NewTrustPolicy(), Options{
 		MaxConsoleLogs: 4,
 		MaxConsoleLen:  32,
 	})
@@ -402,7 +412,7 @@ func TestTextClearsChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := NewRuntime(IssueEmbeddedCapability(), doc, loop.New(1, nil), loop.NewListenerRegistry(), NewTrustPolicy(), Options{})
+	rt, err := NewRuntime(testCapability(t), doc, loop.New(1, nil), loop.NewListenerRegistry(), NewTrustPolicy(), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +448,7 @@ func TestTextEscapesMarkup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := NewRuntime(IssueEmbeddedCapability(), doc, loop.New(1, nil), loop.NewListenerRegistry(), NewTrustPolicy(), Options{})
+	rt, err := NewRuntime(testCapability(t), doc, loop.New(1, nil), loop.NewListenerRegistry(), NewTrustPolicy(), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +485,7 @@ func TestTwoWritesOnePresentation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := NewRuntime(IssueEmbeddedCapability(), doc, loop.New(1, nil), loop.NewListenerRegistry(), NewTrustPolicy(), Options{})
+	rt, err := NewRuntime(testCapability(t), doc, loop.New(1, nil), loop.NewListenerRegistry(), NewTrustPolicy(), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +522,7 @@ func TestDetachedCallbackAfterDispose(t *testing.T) {
 	evLoop := loop.New(1, clock)
 	reg := loop.NewListenerRegistry()
 
-	rt, err := NewRuntime(IssueEmbeddedCapability(), doc, evLoop, reg, NewTrustPolicy(), Options{})
+	rt, err := NewRuntime(testCapability(t), doc, evLoop, reg, NewTrustPolicy(), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +561,7 @@ func TestFixtureD2ClickAndTaskOrder(t *testing.T) {
 	evLoop := loop.New(1, clock)
 	reg := loop.NewListenerRegistry()
 
-	rt, err := NewRuntime(IssueEmbeddedCapability(), doc, evLoop, reg, NewTrustPolicy(), Options{})
+	rt, err := NewRuntime(testCapability(t), doc, evLoop, reg, NewTrustPolicy(), Options{})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
 	}
@@ -621,7 +631,7 @@ func TestFixtureEInEkuma(t *testing.T) {
 	evLoop := loop.New(1, loop.NewFakeClock(time.Unix(0, 0)))
 	reg := loop.NewListenerRegistry()
 
-	rt, err := NewRuntime(IssueEmbeddedCapability(), doc, evLoop, reg, NewTrustPolicy(), Options{})
+	rt, err := NewRuntime(testCapability(t), doc, evLoop, reg, NewTrustPolicy(), Options{})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
 	}

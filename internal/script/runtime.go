@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,9 +52,11 @@ type Diagnostic struct {
 
 // InlineScript represents a <script> block extracted from a document.
 type InlineScript struct {
-	Type string
-	Src  string
-	Body string
+	Type      string
+	Src       string
+	Body      string
+	external  bool
+	misplaced bool
 }
 
 // ExtractScripts walks doc in tree order and returns all non-inert <script>
@@ -62,6 +65,20 @@ func ExtractScripts(doc *document.Document) []InlineScript {
 	if doc == nil {
 		return nil
 	}
+	// Keep unsupported script entries for diagnostics, but never execute a
+	// script from the head, a subtree or before ordinary body content.
+	tail := make(map[*document.Node]bool)
+	if body := doc.Body(); body != nil {
+		for n := body.LastChild(); n != nil; n = n.PrevSibling() {
+			if n.Type() == document.CommentNode || (n.Type() == document.TextNode && strings.TrimSpace(n.TextContent()) == "") {
+				continue
+			}
+			if n.Type() != document.ElementNode || n.Tag() != "script" {
+				break
+			}
+			tail[n] = true
+		}
+	}
 	var out []InlineScript
 	var walk func(n *document.Node)
 	walk = func(n *document.Node) {
@@ -69,11 +86,13 @@ func ExtractScripts(doc *document.Document) []InlineScript {
 			if c.Type() == document.ElementNode && c.Tag() == "script" {
 				if !c.Inert() {
 					typ, _ := c.GetAttribute("type")
-					src, _ := c.GetAttribute("src")
+					src, external := c.GetAttribute("src")
 					out = append(out, InlineScript{
-						Type: typ,
-						Src:  src,
-						Body: c.TextContent(),
+						Type:      typ,
+						Src:       src,
+						Body:      c.TextContent(),
+						external:  external,
+						misplaced: !tail[c],
 					})
 				}
 				continue
@@ -169,11 +188,22 @@ type Options struct {
 	MaxConsoleLogs int
 	MaxConsoleLen  int
 	OnDiagnostic   func(Diagnostic)
+	// Viewport and Layout return coordinates and sizes in CSS pixels.
+	Viewport func() (width, height, scrollX, scrollY float64)
+	Layout   func(context.Context, *document.Node) (Layout, error)
+}
+
+// Wrappers and JS listeners belong to their target. Keeping either in a
+// runtime-wide strong map would pin a removed subtree until navigation.
+type eventTarget struct {
+	wrapper   ekuma.Value
+	listeners map[uint64]listenerSlot
 }
 
 type listenerSlot struct {
-	id uint64
-	fn ekuma.Value
+	eventType string
+	capture   bool
+	fn        ekuma.Value
 }
 
 // Runtime owns a single-document ekuma.VM, DOM wrapper identity table, console
@@ -190,13 +220,16 @@ type Runtime struct {
 	console *ConsoleLog
 	opts    Options
 
-	objectCreate ekuma.Value
-	nodeProto    ekuma.Value
+	objectCreate       ekuma.Value
+	nodeProto          ekuma.Value
+	sourceURL          string
+	observers          map[*document.MutationObserver]struct{}
+	queueObserverFlush ekuma.Value
+	observerPending    bool
 
-	tableMu        sync.Mutex
-	wrappers       map[document.NodeKey]ekuma.Value
-	listeners      []listenerSlot
-	nextListenerID uint64
+	window            eventTarget
+	nextListenerSweep uint64
+	nextListenerID    uint64
 
 	activeCtx context.Context
 	disposed  atomic.Bool
@@ -226,21 +259,27 @@ func NewRuntime(
 		reg = loop.NewListenerRegistry()
 	}
 
+	if doc.Root().HostData() != nil {
+		return nil, errors.New("script: document already has a runtime")
+	}
 	vm := new(ekuma.VM)
 	policy.recordVMCreation()
 
 	r := &Runtime{
-		vm:        vm,
-		doc:       doc,
-		evLoop:    evLoop,
-		reg:       reg,
-		console:   NewConsoleLog(opts.MaxConsoleLogs, opts.MaxConsoleLen),
-		opts:      opts,
-		wrappers:  make(map[document.NodeKey]ekuma.Value),
-		activeCtx: context.Background(),
+		vm:                vm,
+		doc:               doc,
+		evLoop:            evLoop,
+		reg:               reg,
+		console:           NewConsoleLog(opts.MaxConsoleLogs, opts.MaxConsoleLen),
+		opts:              opts,
+		nextListenerSweep: 256,
+		activeCtx:         context.Background(),
+		observers:         make(map[*document.MutationObserver]struct{}),
 	}
 
-	if err := r.installGlobals(context.Background()); err != nil {
+	ctx, cancel := r.callbackContext()
+	defer cancel()
+	if err := r.installGlobals(ctx); err != nil {
 		r.Dispose()
 		return nil, fmt.Errorf("script: install globals: %w", err)
 	}
@@ -267,17 +306,25 @@ func (r *Runtime) Disposed() bool { return r.disposed.Load() }
 // registered listeners, and releases wrapper and callback references so
 // detached callbacks can never run.
 func (r *Runtime) Dispose() {
-	r.disposed.Store(true)
+	if r.disposed.Swap(true) {
+		return
+	}
+	for obs := range r.observers {
+		obs.Disconnect()
+	}
+	clear(r.observers)
 	if r.evLoop != nil {
 		r.evLoop.Dispose()
 	}
 	if r.reg != nil {
 		r.reg.Clear()
 	}
-	r.tableMu.Lock()
-	clear(r.wrappers)
-	r.listeners = nil
-	r.tableMu.Unlock()
+	r.doc.ClearHostData()
+	r.window = eventTarget{}
+	r.objectCreate = ekuma.Value{}
+	r.nodeProto = ekuma.Value{}
+	r.queueObserverFlush = ekuma.Value{}
+	r.vm = nil
 }
 
 func (r *Runtime) installGlobals(ctx context.Context) error {
@@ -302,9 +349,6 @@ func (r *Runtime) installGlobals(ctx context.Context) error {
 	}
 
 	// Install timer, microtask, and animation frame scheduling globals.
-	if err := global.Set(ctx, "queueMicrotask", r.vm.FuncOf("queueMicrotask", r.jsQueueMicrotask)); err != nil {
-		return err
-	}
 	if err := global.Set(ctx, "setTimeout", r.vm.FuncOf("setTimeout", r.jsSetTimeout)); err != nil {
 		return err
 	}
@@ -369,20 +413,6 @@ func formatJSValue(v ekuma.Value) string {
 	default:
 		return "[Value]"
 	}
-}
-
-func (r *Runtime) jsQueueMicrotask(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
-	if r.Disposed() {
-		return ekuma.Undefined(), nil
-	}
-	if len(args) < 1 || args[0].Type() != ekuma.TypeFunction {
-		return nil, errors.New("queueMicrotask requires a function callback")
-	}
-	cb := args[0]
-	r.evLoop.QueueMicrotask(func() {
-		r.invokeCallback(cb)
-	})
-	return ekuma.Undefined(), nil
 }
 
 func (r *Runtime) jsSetTimeout(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
@@ -482,7 +512,7 @@ func (r *Runtime) invokeCallback(cb ekuma.Value, args ...any) {
 	_, err := cb.Invoke(ctx, args...)
 	if err != nil {
 		r.handleVMError(ctx, err)
-		diag := formatDiagnostic("", err)
+		diag := formatDiagnostic(r.sourceURL, err)
 		if r.opts.OnDiagnostic != nil {
 			r.opts.OnDiagnostic(diag)
 		}
@@ -491,18 +521,18 @@ func (r *Runtime) invokeCallback(cb ekuma.Value, args ...any) {
 }
 
 func (r *Runtime) callbackContext() (context.Context, context.CancelFunc) {
-	base := r.activeCtx
+	return r.executionContext(r.activeCtx)
+}
+
+func (r *Runtime) executionContext(base context.Context) (context.Context, context.CancelFunc) {
 	if base == nil {
 		base = context.Background()
 	}
-	if _, hasDeadline := base.Deadline(); !hasDeadline {
-		timeout := r.opts.ScriptTimeout
-		if timeout <= 0 {
-			timeout = defaultScriptTimeout
-		}
-		return context.WithTimeout(base, timeout)
+	timeout := r.opts.ScriptTimeout
+	if timeout <= 0 {
+		timeout = defaultScriptTimeout
 	}
-	return base, func() {}
+	return context.WithTimeout(base, timeout)
 }
 
 // Eval parses and evaluates a classic script in this Runtime's VM under ctx.
@@ -512,9 +542,8 @@ func (r *Runtime) Eval(ctx context.Context, name, src string) (string, error) {
 	if r.Disposed() {
 		return "", ErrDisposed
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx, cancel := r.executionContext(ctx)
+	defer cancel()
 	prev := r.activeCtx
 	r.activeCtx = ctx
 	defer func() { r.activeCtx = prev }()
@@ -545,6 +574,7 @@ func (r *Runtime) RunClassicScripts(ctx context.Context, sourceURL string, scrip
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	r.sourceURL = sourceURL
 	var diags []Diagnostic
 	record := func(d Diagnostic) {
 		diags = append(diags, d)
@@ -561,7 +591,7 @@ func (r *Runtime) RunClassicScripts(ctx context.Context, sourceURL string, scrip
 			})
 			break
 		}
-		if strings.TrimSpace(sc.Src) != "" {
+		if sc.external || sc.Src != "" {
 			record(Diagnostic{
 				URL:     sourceURL,
 				Message: "unsupported external script src",
@@ -576,18 +606,11 @@ func (r *Runtime) RunClassicScripts(ctx context.Context, sourceURL string, scrip
 			continue
 		}
 
-		scriptCtx := ctx
-		var cancel context.CancelFunc = func() {}
-		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-			timeout := r.opts.ScriptTimeout
-			if timeout <= 0 {
-				timeout = defaultScriptTimeout
-			}
-			scriptCtx, cancel = context.WithTimeout(ctx, timeout)
+		if sc.misplaced {
+			record(Diagnostic{URL: sourceURL, Message: "only inline scripts at the end of the body are supported"})
+			continue
 		}
-
-		_, err := r.Eval(scriptCtx, sourceURL, sc.Body)
-		cancel()
+		_, err := r.Eval(ctx, sourceURL, sc.Body)
 		if err != nil {
 			record(formatDiagnostic(sourceURL, err))
 			if r.Disposed() {
@@ -629,12 +652,41 @@ func (r *Runtime) DispatchEvent(ctx context.Context, target *document.Node, ev *
 	if target == nil || ev == nil {
 		return true, nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	if target.OwnerDocument() != r.doc {
+		return false, document.ErrWrongDocument
 	}
+	// A listener may detach an ancestor. Retain the original path until the
+	// dispatch completes, even if those nodes are no longer in the tree.
+	var nodes []*document.Node
+	for n := target; n != nil; n = n.Parent() {
+		nodes = append(nodes, n)
+	}
+	path := make([]loop.NodeID, 0, len(nodes)+1)
+	if nodes[len(nodes)-1] == r.doc.Root() {
+		path = append(path, windowID)
+	}
+	for i := len(nodes) - 1; i >= 0; i-- {
+		path = append(path, loop.NodeID(nodes[i].Key().Serial))
+	}
+	ok, err := r.dispatch(ctx, path, ev)
+	runtime.KeepAlive(nodes)
+	return ok, err
+}
 
-	path := buildEventPath(target)
+// Window is not a DOM node. Node serials start at one.
+const windowID loop.NodeID = 0
 
+// DispatchWindow delivers a window-only event such as load or resize.
+func (r *Runtime) DispatchWindow(ctx context.Context, ev *loop.Event) (bool, error) {
+	return r.dispatch(ctx, []loop.NodeID{windowID}, ev)
+}
+
+func (r *Runtime) dispatch(ctx context.Context, path []loop.NodeID, ev *loop.Event) (bool, error) {
+	if r.Disposed() {
+		return false, ErrDisposed
+	}
+	ctx, cancel := r.executionContext(ctx)
+	defer cancel()
 	prev := r.activeCtx
 	r.activeCtx = ctx
 	defer func() { r.activeCtx = prev }()
@@ -647,18 +699,6 @@ func (r *Runtime) DispatchEvent(ctx context.Context, target *document.Node, ev *
 		return notPrevented, ErrDisposed
 	}
 	return notPrevented, nil
-}
-
-func buildEventPath(target *document.Node) []loop.NodeID {
-	var rev []loop.NodeID
-	for cur := target; cur != nil; cur = cur.Parent() {
-		rev = append(rev, loop.NodeID(cur.Key().Serial))
-	}
-	// Reverse to root-to-target order.
-	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
-		rev[i], rev[j] = rev[j], rev[i]
-	}
-	return rev
 }
 
 func (r *Runtime) handleVMError(ctx context.Context, err error) {
@@ -694,6 +734,7 @@ func formatDiagnostic(sourceURL string, err error) Diagnostic {
 	if errors.As(err, &scriptErr) {
 		return Diagnostic{
 			URL:     sourceURL,
+			Line:    exceptionLine(sourceURL, scriptErr.Error()),
 			Message: sanitizeDiagnosticMessage(scriptErr.Error()),
 		}
 	}
@@ -709,4 +750,22 @@ func sanitizeDiagnosticMessage(msg string) string {
 		msg = msg[:idx]
 	}
 	return truncateMessage(strings.TrimSpace(msg), defaultConsoleMaxLen)
+}
+
+// Ekuma exposes a JS exception's location in its stack, unlike SyntaxError.
+// Only read frames for the document itself, never include source in a diagnostic.
+func exceptionLine(sourceURL, stack string) int {
+	if sourceURL == "" {
+		return 0
+	}
+	_, frames, _ := strings.Cut(stack, "\n")
+	for frame := range strings.SplitSeq(frames, "\n") {
+		if _, suffix, ok := strings.Cut(frame, sourceURL+":"); ok {
+			line, _, _ := strings.Cut(suffix, ":")
+			if n, err := strconv.Atoi(line); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
 }

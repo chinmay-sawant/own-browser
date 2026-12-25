@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"weak"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -74,7 +75,8 @@ type Document struct {
 	revision   uint64
 	hasDoctype bool
 	root       *Node
-	nodes      map[NodeKey]*Node
+	nodes      map[NodeKey]weak.Pointer[Node]
+	nextSweep  int
 	observers  map[*MutationObserver]struct{}
 }
 
@@ -82,7 +84,8 @@ type Document struct {
 func New() *Document {
 	d := &Document{
 		id:        nextDocumentID.Add(1),
-		nodes:     make(map[NodeKey]*Node),
+		nodes:     make(map[NodeKey]weak.Pointer[Node]),
+		nextSweep: 256,
 		observers: make(map[*MutationObserver]struct{}),
 	}
 	d.root = d.allocNodeLocked(DocumentNode, "", "")
@@ -144,16 +147,16 @@ func (d *Document) Body() *Node {
 	return findFirstTagLocked(d.root, "body")
 }
 
-// NodeByKey resolves a NodeKey owned by this Document. Keys from other
-// documents always return (nil, false).
+// NodeByKey resolves connected nodes and detached nodes still held by a
+// caller or script. A key alone does not keep a detached subtree alive.
 func (d *Document) NodeByKey(k NodeKey) (*Node, bool) {
 	if k.Document != d.id {
 		return nil, false
 	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	n, ok := d.nodes[k]
-	return n, ok
+	n := d.nodes[k].Value()
+	return n, n != nil
 }
 
 // CreateElement creates a detached ElementNode owned by this Document.
@@ -209,6 +212,20 @@ func (d *Document) QuerySelectorAll(selector string) ([]*Node, error) {
 // SerializeHTML renders the authoritative document tree to literal HTML.
 // Text nodes are escaped so literal markup in text never becomes elements.
 func (d *Document) SerializeHTML() string {
+	var buf bytes.Buffer
+	_ = html.Render(&buf, d.snapshot(nil))
+	return buf.String()
+}
+
+// HTMLSnapshot returns a detached copy of the connected tree and the key of
+// each element. Renderers may annotate the copy without mutating DOM state or
+// exposing private hit-test attributes to script and selector queries.
+func (d *Document) HTMLSnapshot() (*html.Node, map[*html.Node]NodeKey) {
+	keys := make(map[*html.Node]NodeKey)
+	return d.snapshot(keys), keys
+}
+
+func (d *Document) snapshot(keys map[*html.Node]NodeKey) *html.Node {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
@@ -217,13 +234,11 @@ func (d *Document) SerializeHTML() string {
 		root.AppendChild(&html.Node{Type: html.DoctypeNode, Data: "html"})
 	}
 	for c := d.root.firstChild; c != nil; c = c.nextSibling {
-		if hn := exportHTMLNodeLocked(c); hn != nil {
+		if hn := exportHTMLNodeLocked(c, keys); hn != nil {
 			root.AppendChild(hn)
 		}
 	}
-	var buf bytes.Buffer
-	_ = html.Render(&buf, root)
-	return buf.String()
+	return root
 }
 
 func (d *Document) allocNodeLocked(typ NodeType, tag, data string) *Node {
@@ -236,7 +251,17 @@ func (d *Document) allocNodeLocked(typ NodeType, tag, data string) *Node {
 		data:     data,
 		owner:    d,
 	}
-	d.nodes[key] = n
+	// Grow the sweep interval with the live set so parsing a large tree
+	// does not repeatedly rescan every node. No per-node finalizer is needed.
+	if len(d.nodes) >= d.nextSweep {
+		for k, ref := range d.nodes {
+			if ref.Value() == nil {
+				delete(d.nodes, k)
+			}
+		}
+		d.nextSweep = max(256, 2*len(d.nodes))
+	}
+	d.nodes[key] = weak.Make(n)
 	return n
 }
 
@@ -273,13 +298,16 @@ func (d *Document) importHTMLNodeLocked(hn *html.Node, markScriptsInert bool) *N
 	}
 }
 
-func exportHTMLNodeLocked(n *Node) *html.Node {
+func exportHTMLNodeLocked(n *Node, keys map[*html.Node]NodeKey) *html.Node {
 	switch n.nodeType {
 	case ElementNode:
 		hn := &html.Node{
 			Type:     html.ElementNode,
 			DataAtom: atom.Lookup([]byte(n.tag)),
 			Data:     n.tag,
+		}
+		if keys != nil {
+			keys[hn] = n.key
 		}
 		if len(n.attrs) > 0 {
 			hn.Attr = make([]html.Attribute, len(n.attrs))
@@ -288,7 +316,7 @@ func exportHTMLNodeLocked(n *Node) *html.Node {
 			}
 		}
 		for c := n.firstChild; c != nil; c = c.nextSibling {
-			if child := exportHTMLNodeLocked(c); child != nil {
+			if child := exportHTMLNodeLocked(c, keys); child != nil {
 				hn.AppendChild(child)
 			}
 		}
@@ -342,6 +370,33 @@ type Node struct {
 	nextSibling *Node
 	attrs       []attr
 	inert       bool
+	hostData    any
+}
+
+// HostData returns the wrapper cached by this document's script runtime.
+func (n *Node) HostData() any {
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	return n.hostData
+}
+
+// SetHostData binds the wrapper to the node's lifetime. A detached node and
+// its wrapper can be collected together once neither is reachable.
+func (n *Node) SetHostData(value any) {
+	n.owner.mu.Lock()
+	defer n.owner.mu.Unlock()
+	n.hostData = value
+}
+
+// ClearHostData releases the document's wrapper references on VM disposal.
+func (d *Document) ClearHostData() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, ref := range d.nodes {
+		if n := ref.Value(); n != nil {
+			n.hostData = nil
+		}
+	}
 }
 
 // Key returns the node's immutable, document-scoped handle.
@@ -740,7 +795,7 @@ func (n *Node) InnerHTML() string {
 
 	var buf bytes.Buffer
 	for c := n.firstChild; c != nil; c = c.nextSibling {
-		if hn := exportHTMLNodeLocked(c); hn != nil {
+		if hn := exportHTMLNodeLocked(c, nil); hn != nil {
 			_ = html.Render(&buf, hn)
 		}
 	}
@@ -858,9 +913,9 @@ func (n *Node) setAttrRawLocked(lowerName, val string) (oldVal string, existed b
 }
 
 func (n *Node) setAttributeLocked(lowerName, val string) {
-	oldVal, _ := n.setAttrRawLocked(lowerName, val)
+	oldVal, existed := n.setAttrRawLocked(lowerName, val)
 	n.owner.revision++
-	n.owner.notifyAttributeLocked(n, lowerName, oldVal)
+	n.owner.notifyAttributeLocked(n, lowerName, oldVal, existed)
 }
 
 func (n *Node) removeAttributeLocked(lowerName string) {
@@ -869,7 +924,7 @@ func (n *Node) removeAttributeLocked(lowerName string) {
 			oldVal := n.attrs[i].value
 			n.attrs = append(n.attrs[:i], n.attrs[i+1:]...)
 			n.owner.revision++
-			n.owner.notifyAttributeLocked(n, lowerName, oldVal)
+			n.owner.notifyAttributeLocked(n, lowerName, oldVal, true)
 			return
 		}
 	}
@@ -1110,6 +1165,15 @@ func serializeInlineStyle(decls []styleDecl) string {
 		sb.WriteString(decl.value)
 	}
 	return sb.String()
+}
+
+// Properties returns a copy of the inline declarations.
+func (s *InlineStyle) Properties() map[string]string {
+	out := make(map[string]string)
+	for _, decl := range parseInlineStyle(s.CSSText()) {
+		out[decl.name] = decl.value
+	}
+	return out
 }
 
 // GetProperty returns the value of the named inline CSS property, or "".
