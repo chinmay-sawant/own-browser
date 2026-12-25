@@ -157,6 +157,13 @@ func RegisterDataImages(page *ownframe.Page, source string) {
 // history entry or clearing previously registered images.
 func UpdateDocument(ctx context.Context, page *ownframe.Page, html string) error {
 	RegisterDataImages(page, html)
+	return Replace(ctx, page, html)
+}
+
+// Replace swaps the static document on page. A panic in layout comes
+// back as an error.
+func Replace(ctx context.Context, page *ownframe.Page, html string) (err error) {
+	defer resource.Recover("page layout", &err)
 	return page.Load(ctx, html, ownframe.LoadOptions{
 		StaticHTML:     true,
 		ReplaceCurrent: true,

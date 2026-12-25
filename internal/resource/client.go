@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/chinmay-sawant/own-browser/internal/navigation"
+	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
 )
 
@@ -66,6 +67,7 @@ func NewClient() *Client {
 		CheckRedirect: redirect,
 		Transport: &http.Transport{
 			DialContext:            policy.connect,
+			ForceAttemptHTTP2:      true,
 			MaxResponseHeaderBytes: maxHeader,
 			IdleConnTimeout:        30 * time.Second,
 			TLSHandshakeTimeout:    10 * time.Second,
@@ -188,8 +190,42 @@ func readLimited(r io.Reader) ([]byte, error) {
 	return b, nil
 }
 
+// metaCharset returns the encoding a document declares in its first 1024 bytes.
+func metaCharset(b []byte) string {
+	tokens := html.NewTokenizer(bytes.NewReader(b[:min(len(b), 1024)]))
+	for {
+		switch tokens.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			token := tokens.Token()
+			if token.Data != "meta" {
+				continue
+			}
+			attrs := map[string]string{}
+			for _, a := range token.Attr {
+				attrs[a.Key] = a.Val
+			}
+			label := attrs["charset"]
+			if label == "" && strings.EqualFold(attrs["http-equiv"], "content-type") {
+				_, params, _ := mime.ParseMediaType(attrs["content"])
+				label = params["charset"]
+			}
+			if label == "" {
+				continue
+			}
+			// Bytes that could be read as ASCII cannot be UTF-16.
+			if strings.HasPrefix(strings.ToLower(label), "utf-16") {
+				return "utf-8"
+			}
+			return label
+		}
+	}
+}
+
 // The transport decompresses gzip before this step. A BOM takes precedence
-// over the HTTP charset. Without either, require UTF-8.
+// over the HTTP charset, which takes precedence over a <meta> declaration.
+// Without any of them, require UTF-8.
 func decode(r io.Reader, label string) (string, error) {
 	b, err := readLimited(r)
 	if err != nil {
@@ -202,6 +238,9 @@ func decode(r io.Reader, label string) (string, error) {
 		b, label = b[2:], "utf-16be"
 	case bytes.HasPrefix(b, []byte("\xff\xfe")):
 		b, label = b[2:], "utf-16le"
+	}
+	if label == "" {
+		label = metaCharset(b)
 	}
 	if label != "" {
 		encoding, name := charset.Lookup(label)

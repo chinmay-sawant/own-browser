@@ -296,7 +296,7 @@ func (s *Scheduler) runFlight(flightCtx context.Context, f *flight) {
 	select {
 	case lane <- struct{}{}:
 		if err = s.reserve(flightCtx, f); err == nil {
-			resp, err = s.fetcher.FetchAsset(flightCtx, f.target, f.key.Kind, f.maxBytes)
+			resp, err = s.fetch(flightCtx, f)
 		}
 		<-lane
 	case <-flightCtx.Done():
@@ -337,6 +337,11 @@ func (s *Scheduler) runFlight(flightCtx context.Context, f *flight) {
 			Err:        err,
 		})
 	}
+}
+
+func (s *Scheduler) fetch(ctx context.Context, f *flight) (resp AssetResponse, err error) {
+	defer Recover("asset", &err)
+	return s.fetcher.FetchAsset(ctx, f.target, f.key.Kind, f.maxBytes)
 }
 
 // reserve takes the flight's worst-case byte reservation. While other flights

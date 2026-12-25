@@ -97,3 +97,8 @@ The [shared fixtures](fixtures.md) contain the full input pages. Use the [versio
 | Later APIs | Named consumer, relevant policy and test harness | Select by observed failures, independent of table order |
 
 If work stops after one milestone, leave the next action beside its first unchecked prerequisite. Do not copy the checklist into a second progress file.
+
+## Follow-up checklists
+
+- [Gaps still to close](13-gap-checklist.md)
+- [Status of phases 01-12](14-earlier-plans-status.md)

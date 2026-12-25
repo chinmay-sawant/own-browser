@@ -616,7 +616,7 @@ func (h *browserHost) renderComposed(ctx context.Context) {
 		full = h.composeHTML(h.bodyHTML, "")
 	}
 	render.RegisterDataImages(h.page, full)
-	err := h.page.Load(ctx, full, ownframe.LoadOptions{StaticHTML: true, ReplaceCurrent: true})
+	err := render.Replace(ctx, h.page, full)
 	if err != nil || h.page.Probe().Display() == nil {
 		// Either Load failed (e.g. software bitmap exceeded 64MP canvas limit)
 		// or the page fell back to PathBitmap, which could later fail OwnFrame's
@@ -626,7 +626,7 @@ func (h *browserHost) renderComposed(ctx context.Context) {
 		if len(strict) > ownframe.MaxSourceSize {
 			strict = h.composeHTML(h.bodyHTML, strictReplayContentCSS)
 		}
-		if retryErr := h.page.Load(ctx, strict, ownframe.LoadOptions{StaticHTML: true, ReplaceCurrent: true}); retryErr == nil {
+		if retryErr := render.Replace(ctx, h.page, strict); retryErr == nil {
 			return
 		} else if err == nil {
 			err = retryErr
@@ -635,7 +635,7 @@ func (h *browserHost) renderComposed(ctx context.Context) {
 			h.message = err.Error()
 			plain := h.composeHTML(h.bodyHTML, strictReplayContentCSS)
 			if len(plain) <= ownframe.MaxSourceSize {
-				_ = h.page.Load(ctx, plain, ownframe.LoadOptions{StaticHTML: true, ReplaceCurrent: true})
+				_ = render.Replace(ctx, h.page, plain)
 			}
 		}
 	}

@@ -429,22 +429,29 @@ func (r *reader) startAsyncAssetLayout() {
 	w, h, devTools := r.width, r.height, r.devTools
 	out := r.layoutResults
 	go func() {
-		page, layoutErr, err := preparePage(ctx, html, w, h, devTools)
-		if err == nil {
-			render.RegisterDataImages(page, html)
-			for src, img := range images {
-				render.ApplyImage(page, src, img)
-			}
-			if redrawErr := page.Redraw(ctx); redrawErr != nil {
-				layoutErr = redrawErr.Error()
-				err = redrawErr
-			}
-		}
+		// The result is always sent, so a failed layout never leaves it busy.
+		page, layoutErr, err := prepareAssetPage(ctx, html, images, w, h, devTools)
 		select {
 		case out <- assetLayoutResult{gen: gen, html: html, page: page, layoutErr: layoutErr, err: err}:
 		case <-ctx.Done():
 		}
 	}()
+}
+
+func prepareAssetPage(ctx context.Context, html string, images map[string]render.VerifiedImage, w, h int, devTools bool) (page *ownframe.Page, layoutErr string, err error) {
+	defer resource.Recover("page layout", &err)
+	page, layoutErr, err = preparePage(ctx, html, w, h, devTools)
+	if err == nil {
+		render.RegisterDataImages(page, html)
+		for src, img := range images {
+			render.ApplyImage(page, src, img)
+		}
+		if redrawErr := page.Redraw(ctx); redrawErr != nil {
+			layoutErr = redrawErr.Error()
+			err = redrawErr
+		}
+	}
+	return page, layoutErr, err
 }
 
 func (r *reader) refreshPageLayout() {

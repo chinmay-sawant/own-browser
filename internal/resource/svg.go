@@ -67,7 +67,8 @@ func LooksLikeSVG(data []byte) bool {
 
 // RasterizeSVG sanitizes svg and rasterizes supported vector primitives into a
 // bounded PNG image.
-func RasterizeSVG(svg []byte, opts SVGRasterOptions) ([]byte, int, int, error) {
+func RasterizeSVG(svg []byte, opts SVGRasterOptions) (encoded []byte, width, height int, err error) {
+	defer Recover("SVG image", &err)
 	sanitized, err := SanitizeSVG(svg)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("%w: %v", ErrInvalidSVG, err)

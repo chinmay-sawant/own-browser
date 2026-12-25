@@ -27,7 +27,8 @@ type loader interface {
 // A remote link or redirect never acquires access to the fixture loader.
 func demoURL(u *url.URL) bool { return u.Scheme == "https" && u.Host == "a.test" }
 
-func loadDocument(ctx context.Context, client loader, target *url.URL, embedded bool) (navigation.Entry, resource.Discovery, error) {
+func loadDocument(ctx context.Context, client loader, target *url.URL, embedded bool) (entry navigation.Entry, disc resource.Discovery, err error) {
+	defer resource.Recover("page load", &err)
 	var resp resource.Response
 	var fixture browser.ScriptFixture
 	if embedded {
@@ -46,7 +47,6 @@ func loadDocument(ctx context.Context, client loader, target *url.URL, embedded 
 		}
 		resp = resource.Response{URL: &u, Status: 200, Body: body}
 	} else {
-		var err error
 		resp, err = client.Load(ctx, target)
 		if err != nil {
 			return navigation.Entry{}, resource.Discovery{}, err
@@ -55,7 +55,7 @@ func loadDocument(ctx context.Context, client loader, target *url.URL, embedded 
 	if err := ctx.Err(); err != nil {
 		return navigation.Entry{}, resource.Discovery{}, err
 	}
-	entry, disc, err := staticDocument(resp, embedded)
+	entry, disc, err = staticDocument(resp, embedded)
 	entry.Fixture = fixture
 	return entry, disc, err
 }
@@ -252,6 +252,10 @@ func stripActive(parent *html.Node, entry *navigation.Entry) {
 						}
 						a.Val = resolved.String()
 						kept = append(kept, a)
+					default:
+						if keepDataAttr(a) {
+							kept = append(kept, a)
+						}
 					}
 				}
 				n.Attr = kept
@@ -261,7 +265,7 @@ func stripActive(parent *html.Node, entry *navigation.Entry) {
 			}
 			kept := n.Attr[:0]
 			for _, a := range n.Attr {
-				if strings.HasPrefix(a.Key, "on") || strings.HasPrefix(a.Key, "data-") {
+				if strings.HasPrefix(a.Key, "on") || (strings.HasPrefix(a.Key, "data-") && !keepDataAttr(a)) {
 					continue
 				}
 				switch a.Key {
@@ -285,6 +289,24 @@ func stripActive(parent *html.Node, entry *navigation.Entry) {
 		}
 		n = next
 	}
+}
+
+// maxDataAttr keeps large script payloads out of the renderer's source limit.
+const maxDataAttr = 256
+
+// keepDataAttr reports whether a page's data-* attribute may stay for CSS
+// selectors to match. The names the shell and renderer act on are removed, so
+// a page cannot trigger browser commands.
+func keepDataAttr(a html.Attribute) bool {
+	if !strings.HasPrefix(a.Key, "data-") || len(a.Val) > maxDataAttr {
+		return false
+	}
+	for _, reserved := range []string{"data-action", "data-bind", "data-ownframe", "data-ob-", "data-wk-", "data-gowk-"} {
+		if strings.HasPrefix(a.Key, reserved) {
+			return false
+		}
+	}
+	return true
 }
 
 // showPlaceholder turns a text input into an inert span carrying its
