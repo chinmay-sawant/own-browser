@@ -4,7 +4,7 @@
 
 > **Parent** [Desktop preview](README.md)
 >
-> **Status** Integrated, native zoom geometry check open
+> **Status** Passed for the supported live DOM subset on Linux under Xvfb
 >
 > **Estimated effort** 1–3 weeks for the first supported subset. Re-estimate after the public API inventory.
 
@@ -74,7 +74,7 @@ For each mutation, record the input handle, old and new parent, insertion index 
 - [x] P06.11 Implement `classList` token operations. Test duplicate tokens, invalid tokens and idempotent forced toggles.
 - [x] P06.12 Parse `innerHTML` in its element context. Test entity decoding, mixed content and inert inserted scripts. Keep `textContent` literal.
 - [x] P06.13 Add inline style property changes and removal. Confirm an inherited color update affects descendants while unrelated siblings keep their color.
-- [ ] P06.14 Implement `getComputedStyle` and `getBoundingClientRect` for supported properties and boxes. Compare values after scrolling, mutation and zoom to CSS pixel coordinates.
+- [x] P06.14 Implement `getComputedStyle` and `getBoundingClientRect` for supported properties and boxes. Compare values after scrolling, mutation and zoom to CSS pixel coordinates.
 - [x] P06.15 Queue `MutationObserver` records with target, old value and child changes. Test batching, disconnect and a callback that edits the same node.
 
 ### 6.3 Protect rendering correctness
@@ -94,7 +94,7 @@ For each mutation, record the input handle, old and new parent, insertion index 
 
 Attach the four rows of E with actual handles and query results, plus rendered frames after the move and reinsertion. Include the smallest replay for any mismatch.
 
-- [ ] P06.G Run `go test -race ./internal/document ./internal/render -count=1 -v`. Attach E's identity assertions, before and after display operations, a refusal recovery frame and both repository results.
+- [x] P06.G Run `go test -race ./internal/document ./internal/render -count=1 -v`. Attach E's identity assertions, before and after display operations, a refusal recovery frame and both repository results.
 
 ## Observations
 
@@ -104,7 +104,24 @@ TestBlinklessLiveDOMBoundary exercised html.Parse, Document.Find, css.Apply and 
 
 [Moved](evidence/06/move.png) · [Second click](evidence/06/second.png) · [Reinserted](evidence/06/restored.png) · [Exact E](evidence/06/newE.png) · [Refusal recovery](evidence/06/refusal.png)
 
-Computed style covers painted text color, used dimensions and inline declarations. TestHostInputAndLayout verified geometry after mutation and scroll. The shell still needs a direct JS rectangle comparison under native zoom before P06.14 and P06.G close.
+Computed style covers painted text color, used dimensions and inline declarations. TestHostInputAndLayout verified geometry after mutation and scroll. The native zoom check below completes P06.14 and P06.G.
+
+### Native zoom validation
+
+At `33ff764`, both the P06.G race command and `go test ./internal/shell -run '^TestHostInputAndLayout$' -count=1 -v` passed. The desktop run used Xvfb, a 1280 × 520 window, `-dev` and xdotool. A temporary Go build overlay bound F8 to read `first.getBoundingClientRect()`, `getComputedStyle(first)`, scroll and viewport values in the running fixture VM. [Raw JS measurements](evidence/06/zoom/measurements.json) correspond to the six captures below.
+
+Open **Interactive**, click **Reinsert**, scroll down one wheel step, press Ctrl+= twice and reset with Ctrl+0. The first span grew from 49.77 to 121.85 CSS px. Its height stayed at 26 CSS px. Computed width and height matched the rectangle in every frame. Scrolling by 48 CSS px moved its top from 151 to 103 CSS px.
+
+| Frame | Zoom | Painted bounds in screen pixels (left, top, right, bottom) | Largest edge error |
+|---|---:|---|---:|
+| [Initial](evidence/06/zoom/initial.png) | 100% | 36, 233, 86, 259 | 0.23 px |
+| [Reinserted](evidence/06/zoom/changed.png) | 100% | 36, 233, 158, 259 | 0.15 px |
+| [Scrolled](evidence/06/zoom/scrolled.png) | 100% | 36, 185, 158, 211 | 0.15 px |
+| [First zoom](evidence/06/zoom/zoom110.png) | 110% | 40, 204, 174, 232 | 0.50 px |
+| [Second zoom](evidence/06/zoom/zoom121.png) | 121% | 44, 224, 191, 255 | 0.44 px |
+| [Reset](evidence/06/zoom/reset.png) | 100% | 36, 185, 158, 211 | 0.15 px |
+
+The pixel check measured the first band of `#dcecff` background pixels, excluding the right and bottom edges. To predict screen coordinates, add the 82 CSS px toolbar offset to both vertical edges of the viewport-relative rectangle, then multiply all four edges by the zoom factor. Reset restored the scrolled bounds exactly.
 
 ## Dependencies
 

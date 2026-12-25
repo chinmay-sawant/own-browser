@@ -2,7 +2,7 @@
 
 > **Parent:** [Own Browser](https://github.com/chinmay-sawant/own-browser) · Root implementation plan
 >
-> **Status:** Phases 1–5 pass on Linux under Xvfb. See [first window evidence](01-first-window.md#observations), [navigation results](02-navigation.md#observations) and [resource loading results](03-resources.md#observations).
+> **Status:** Phases 1–6 pass on Linux under Xvfb. See [first window evidence](01-first-window.md#observations), [navigation results](02-navigation.md#observations) and [resource loading results](03-resources.md#observations).
 >
 > **Estimated effort:** One experienced Go developer working full time could spend 2–4 weeks on the static reader and another 4–8 weeks reaching trusted interactive examples. Re-estimate after phases 1 and 4. Allow several more months for site compatibility and isolation. No date for general browsing.
 
@@ -14,7 +14,7 @@ The first useful result is a desktop window that opens a document, paints its te
 
 Each numbered file owns its tasks and evidence. This index tracks the route through them. Each phase includes Go practices for the work at hand. [Version notes](versions.md) record what upstream published. [Fixtures](fixtures.md) give exact inputs, expected pictures, traces and measurement commands. Paths and checks in open phases describe proposed work.
 
-The embedded examples pass [scripted text](04-ekuma.md#observations) and [interaction](05-events.md#observations). [Live DOM](06-live-dom.md#observations) is integrated with one native zoom check remaining.
+The embedded examples pass [scripted text](04-ekuma.md#observations) and [interaction](05-events.md#observations). [Live DOM](06-live-dom.md#native-zoom-validation) passed native zoom validation. Next is the [local todo application](07-todo-app.md).
 
 ## Executive Summary
 
