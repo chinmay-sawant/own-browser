@@ -2,11 +2,8 @@ package shell
 
 import (
 	"fmt"
-	"github.com/chinmay-sawant/own-browser/internal/session"
 	"image"
 	"image/color"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -29,25 +26,21 @@ type bookmark struct {
 	URL   string
 }
 
-// bookmarks is what the user saved; the browser ships none of its own.
-var bookmarks []bookmark
-
-// loadBookmarks reads bookmarks.json from the user's config directory. A
-// missing or unreadable file gives an empty bar.
-func loadBookmarks() []bookmark {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return nil
-	}
-	store, err := session.NewBookmarkStore(filepath.Join(dir, "own-browser"), false, nil)
-	if err != nil {
-		return nil
-	}
-	var out []bookmark
-	for _, b := range store.List() {
-		out = append(out, bookmark{Label: b.Title, URL: b.URL})
-	}
-	return out
+var bookmarks = []bookmark{
+	{Label: "Demo", URL: "https://a.test/start"},
+	{Label: "Interactive", URL: "https://a.test/events"},
+	{Label: "Tasks", URL: "https://a.test/todo/"},
+	{Label: "SQLite", URL: "https://sqlite.org/"},
+	{Label: "Go Docs", URL: "https://go.dev/doc/effective_go"},
+	{Label: "Wikipedia", URL: "https://en.wikipedia.org/wiki/Portable_Network_Graphics"},
+	{Label: "Ana de Armas", URL: "https://en.wikipedia.org/wiki/Ana_de_Armas"},
+	{Label: "HN", URL: "https://news.ycombinator.com/"},
+	{Label: "NPR", URL: "https://www.npr.org/"},
+	{Label: "NPR Text", URL: "https://text.npr.org/"},
+	{Label: "Example", URL: "https://example.com/"},
+	{Label: "Google", URL: "https://www.google.com/"},
+	{Label: "YouTube", URL: "https://www.youtube.com/"},
+	{Label: "W3C Video", URL: "https://www.w3.org/2010/05/video/mediaevents.html"},
 }
 
 const (

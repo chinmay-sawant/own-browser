@@ -51,7 +51,6 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 	if !opts.DisableSandbox && opts.SandboxFactory == nil {
 		opts.SandboxFactory = renderer.CommandFactory()
 	}
-	bookmarks = loadBookmarks()
 	h := newBrowserHost(ctx, opts)
 	defer h.close()
 

@@ -1,7 +1,6 @@
 package shell
 
 import (
-	"strconv"
 	"testing"
 
 	"github.com/chinmay-sawant/ownframe"
@@ -29,8 +28,8 @@ func TestAllBookmarksMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := len(bookmarks) - 1
-	box, ok := page.BoxByID("ob-bmm-" + strconv.Itoa(last))
-	if !ok || box.W <= 0 || box.Y < 84 || box.X < 900 {
+	box, ok := page.BoxByID("ob-bmm-13")
+	if last != 13 || !ok || box.W <= 0 || box.Y < 84 || box.X < 900 {
 		t.Fatalf("last menu item missing or misplaced: %+v ok=%v", box, ok)
 	}
 	if err := h.onKeyDown(t.Context(), "escape"); err != nil {
