@@ -1242,9 +1242,8 @@ html, body { margin: 0; padding: 0; background: #ffffff; }
   mask-image: none !important;
   -webkit-mask: none !important;
   -webkit-mask-image: none !important;
+  mix-blend-mode: normal !important;
 }
-/* Buttons that blend on hover or press would put the whole page in bitmap mode. */
-#ob-content *:hover, #ob-content *:focus, #ob-content *:active { mix-blend-mode: normal !important; }
 `
 
 const strictReplayContentCSS = `

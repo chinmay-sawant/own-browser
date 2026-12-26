@@ -186,16 +186,27 @@ func makeSnapshot(doc *document.Document) (snapshot, error) {
 		}
 	}
 	clear(s.ids)
+	elemCount := 0
+	for n := range root.Descendants() {
+		if n.Type == html.ElementNode {
+			elemCount++
+		}
+	}
+	largeDoc := elemCount > 500
 	for n := range root.Descendants() {
 		if n.Type != html.ElementNode {
 			continue
 		}
 		k := keys[n]
 		a := action(k)
-		s.actions[a] = k
-		setAttr(n, "data-action", a)
 		id := attr(n, "id")
 		control := n.Data == "button" || n.Data == "input" || n.Data == "textarea" || n.Data == "select"
+		interactive := control || n.Data == "a" || n.Data == "label" || n.Data == "summary" ||
+			attr(n, "onclick") != "" || attr(n, "role") == "button" || attr(n, "tabindex") != ""
+		if !largeDoc || interactive {
+			s.actions[a] = k
+			setAttr(n, "data-action", a)
+		}
 		if strings.HasPrefix(id, "ob-") || (control && (id == "" || s.duplicate[id])) {
 			id = "ob-live-" + a
 			setAttr(n, "id", id)
@@ -207,13 +218,17 @@ func makeSnapshot(doc *document.Document) (snapshot, error) {
 		}
 	}
 	// Blinkless omits inline text fragments from Display.Boxes. Give the
-	// supported inline targets a box unless an author rule specifies display.
-	for n := range root.Descendants() {
-		if n.Type == html.ElementNode && n.Data == "head" {
-			style := &html.Node{Type: html.ElementNode, Data: "style"}
-			style.AppendChild(&html.Node{Type: html.TextNode, Data: `:where(span, a, b, em, i, strong, label, output):where([data-action^="node:"]){display:inline-block}`})
-			n.InsertBefore(style, n.FirstChild)
-			break
+	// supported inline targets a box on small interactive pages, but avoid
+	// turning thousands of inline spans/links on large articles into
+	// inline-block boxes (which breaks wrapping and tanks scroll FPS).
+	if !largeDoc {
+		for n := range root.Descendants() {
+			if n.Type == html.ElementNode && n.Data == "head" {
+				style := &html.Node{Type: html.ElementNode, Data: "style"}
+				style.AppendChild(&html.Node{Type: html.TextNode, Data: `:where(span, a, b, em, i, strong, label, output):where([data-action^="node:"]){display:inline-block}`})
+				n.InsertBefore(style, n.FirstChild)
+				break
+			}
 		}
 	}
 	var b strings.Builder
