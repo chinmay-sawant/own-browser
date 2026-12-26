@@ -48,7 +48,9 @@ func (h *browserHost) StopScripts(ctx context.Context) bool {
 		return false
 	}
 	if h.live.view != nil {
-		h.bodyHTML, h.pageCSS = splitHTMLBodyAndStyle(h.live.view.Source(), h.live.base)
+		body, css := splitHTMLBodyAndStyle(h.live.view.Source(), h.live.base)
+		h.bodyHTML = body
+		h.pageCSS = h.mergeExternalCSS(css)
 	}
 	h.disposeLive()
 	h.message = "Scripts stopped"
@@ -93,7 +95,7 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 		}
 		p.view = render.NewLiveView(h.page, doc, func(source string) string {
 			body, css := splitHTMLBodyAndStyle(source, p.base)
-			return h.composeHTML(body, css)
+			return h.composeHTML(body, h.mergeExternalCSS(css))
 		})
 		if _, err := p.view.Sync(ctx); err != nil {
 			scriptCancel()
@@ -181,7 +183,7 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 	}
 	p.view = render.NewLiveView(h.page, doc, func(source string) string {
 		body, css := splitHTMLBodyAndStyle(source, p.base)
-		return h.composeHTML(body, css)
+		return h.composeHTML(body, h.mergeExternalCSS(css))
 	})
 	if _, err := p.view.Sync(ctx); err != nil {
 		scriptCancel()

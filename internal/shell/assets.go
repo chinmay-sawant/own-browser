@@ -31,6 +31,7 @@ type docAssets struct {
 	baseURL      *url.URL
 	baseHTML     string
 	lastGoodHTML string
+	assembledCSS string
 	scheduler    *resource.Scheduler
 	budget       *resource.Budget
 	slots        *resource.StylesheetSlots

@@ -762,7 +762,8 @@ flush:
 	d.lastFlush = now
 
 	if needReload {
-		h.pageCSS = d.rewriteCSS(d.slots.Assemble())
+		d.assembledCSS = d.rewriteCSS(d.slots.Assemble())
+		h.pageCSS = d.assembledCSS
 		h.renderComposed(ctx)
 	} else if needRedraw {
 		if err := h.page.Redraw(ctx); err != nil {
@@ -779,12 +780,24 @@ func (h *browserHost) syncChrome(ctx context.Context) {
 	h.renderComposed(ctx)
 }
 
+func (h *browserHost) mergeExternalCSS(inlineCSS string) string {
+	if h.docAssets == nil || h.docAssets.assembledCSS == "" {
+		return inlineCSS
+	}
+	if inlineCSS == "" {
+		return h.docAssets.assembledCSS
+	}
+	return h.docAssets.assembledCSS + "\n" + inlineCSS
+}
+
 func (h *browserHost) renderComposed(ctx context.Context) {
 	if h.page == nil {
 		return
 	}
 	if h.live != nil {
-		h.bodyHTML, h.pageCSS = splitHTMLBodyAndStyle(h.live.view.Source(), h.live.base)
+		var inlineCSS string
+		h.bodyHTML, inlineCSS = splitHTMLBodyAndStyle(h.live.view.Source(), h.live.base)
+		h.pageCSS = h.mergeExternalCSS(inlineCSS)
 	}
 	full := h.composeHTML(h.bodyHTML, h.pageCSS)
 	if len(full) > ownframe.MaxSourceSize {
@@ -989,27 +1002,63 @@ func splitHTMLBodyAndStyle(docHTML string, base *url.URL) (bodyHTML, cssText str
 	if bodyNode == nil {
 		return docHTML, css.String()
 	}
-	// Resolve relative <a href="..."> against base so ownframe's OpenLink
-	// receives every relative, root-relative, and #fragment link click.
-	if base != nil {
-		var resolveLinks func(*xhtml.Node)
-		resolveLinks = func(n *xhtml.Node) {
-			if n.Type == xhtml.ElementNode && n.Data == "a" {
-				for i, a := range n.Attr {
-					if a.Key == "href" {
-						if resolved, err := navigation.Resolve(base, a.Val); err == nil {
-							n.Attr[i].Val = resolved.String()
+	// Resolve relative <a href="..."> and <img src="..."> against base so
+	// ownframe's OpenLink receives every link click and image lookups match
+	// the resolved absolute URLs registered by docAssets. Strip <script> tags
+	// so raw script bodies never render as text.
+	var prepareBody func(*xhtml.Node)
+	prepareBody = func(n *xhtml.Node) {
+		for c := n.FirstChild; c != nil; {
+			next := c.NextSibling
+			if c.Type == xhtml.ElementNode && (c.Data == "script" || c.Data == "style") {
+				n.RemoveChild(c)
+				c = next
+				continue
+			}
+			if c.Type == xhtml.ElementNode && base != nil {
+				switch c.Data {
+				case "a":
+					for i, a := range c.Attr {
+						if a.Key == "href" {
+							if resolved, err := navigation.Resolve(base, a.Val); err == nil {
+								c.Attr[i].Val = resolved.String()
+							}
+							break
 						}
-						break
+					}
+				case "img":
+					var rawSrc, rawSrcset string
+					srcIdx := -1
+					for i, a := range c.Attr {
+						switch a.Key {
+						case "src":
+							rawSrc = a.Val
+							srcIdx = i
+						case "srcset":
+							rawSrcset = a.Val
+						}
+					}
+					chosen := resource.ResolveImageSource(rawSrc, rawSrcset, resource.DefaultViewportWidth, resource.DefaultDPR)
+					if trimmed := strings.TrimSpace(chosen); trimmed != "" {
+						resolvedVal := trimmed
+						if !strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+							if resolved, err := navigation.Resolve(base, trimmed); err == nil {
+								resolvedVal = resolved.String()
+							}
+						}
+						if srcIdx >= 0 {
+							c.Attr[srcIdx].Val = resolvedVal
+						} else {
+							c.Attr = append(c.Attr, xhtml.Attribute{Key: "src", Val: resolvedVal})
+						}
 					}
 				}
 			}
-			for c := n.FirstChild; c != nil; c = c.NextSibling {
-				resolveLinks(c)
-			}
+			prepareBody(c)
+			c = next
 		}
-		resolveLinks(bodyNode)
 	}
+	prepareBody(bodyNode)
 	var out strings.Builder
 	for c := bodyNode.FirstChild; c != nil; c = c.NextSibling {
 		_ = xhtml.Render(&out, c)

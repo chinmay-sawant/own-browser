@@ -139,10 +139,10 @@ func (p *CSPPolicy) Allow(directive string, docURL, targetURL *url.URL, inline b
 }
 
 func (p *CSPPolicy) allowSingle(directive string, docURL, targetURL *url.URL, inline bool) bool {
-	if !p.Enforceable {
+	dir := strings.ToLower(strings.TrimSpace(directive))
+	if !p.Enforceable && dir == CSPDirectiveScriptSrc {
 		return false
 	}
-	dir := strings.ToLower(strings.TrimSpace(directive))
 	sources, ok := p.Directives[dir]
 	if !ok {
 		sources, ok = p.Directives[CSPDirectiveDefaultSrc]

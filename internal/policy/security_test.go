@@ -323,8 +323,11 @@ func TestParseCSPHeadersIntersectionAndDirectives(t *testing.T) {
 	if err := AllowRemoteScript(badSet, doc, mustParseURL(t, "https://a.test/app.js")); !errors.Is(err, ErrCSPUnenforceable) {
 		t.Fatalf("expected ErrCSPUnenforceable for remote script, got %v", err)
 	}
-	if badSet.Allow(CSPDirectiveImgSrc, doc, sameImg, false) {
-		t.Fatal("expected Allow to fail closed on unenforceable policy set")
+	if badSet.Allow(CSPDirectiveScriptSrc, doc, mustParseURL(t, "https://a.test/app.js"), false) {
+		t.Fatal("expected Allow(script-src) to fail closed on unenforceable policy set")
+	}
+	if !badSet.Allow(CSPDirectiveImgSrc, doc, sameImg, false) {
+		t.Fatal("expected img-src to remain usable when only script-src has unsupported nonce expression")
 	}
 }
 
