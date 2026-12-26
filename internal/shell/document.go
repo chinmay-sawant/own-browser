@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strconv"
@@ -56,7 +57,12 @@ func loadDocument(ctx context.Context, client loader, target *url.URL, embedded 
 	if err := ctx.Err(); err != nil {
 		return navigation.Entry{}, resource.Discovery{}, err
 	}
-	entry, disc, err = staticDocument(resp, embedded)
+	entry, disc, err = prepareDocument(resp, embedded, func() []ytVideoItem {
+		if resource.IsFormPost(ctx) || resp.Status != 200 {
+			return nil
+		}
+		return exploreYouTube(ctx, client)
+	})
 	entry.Fixture = fixture
 	return entry, disc, err
 }
@@ -64,6 +70,17 @@ func loadDocument(ctx context.Context, client loader, target *url.URL, embedded 
 // Prepare a read-only document. The shell only handles link rectangles and
 // never dispatches page commands, file pickers or arbitrary host callbacks.
 func staticDocument(resp resource.Response, embedded bool) (navigation.Entry, resource.Discovery, error) {
+	return prepareDocument(resp, embedded, nil)
+}
+
+func prepareDocument(resp resource.Response, embedded bool, explore func() []ytVideoItem) (navigation.Entry, resource.Discovery, error) {
+	ytFallback := false
+	if !embedded {
+		if ytHTML, ok := renderYouTube(resp.URL, resp.Body, explore); ok {
+			resp.Body = ytHTML
+			ytFallback = true
+		}
+	}
 	disc := resource.DiscoverHTML(resp.Body, resp.URL)
 	doc, err := html.Parse(strings.NewReader(resp.Body))
 	if err != nil {
@@ -84,7 +101,7 @@ func staticDocument(resp resource.Response, embedded bool) (navigation.Entry, re
 		CSP:      csp,
 		Security: security,
 	}
-	if !embedded {
+	if !embedded && (!ytFallback || strings.Contains(resp.Body, "/s/player/")) {
 		entry.RawHTML = resp.Body
 	}
 	if csp != nil && !csp.Allow(policy.CSPDirectiveStyleSrc, resp.URL, nil, true) {
@@ -97,7 +114,9 @@ func staticDocument(resp resource.Response, embedded bool) (navigation.Entry, re
 	if !embedded {
 		forms = markForms(doc)
 	}
-	stripActive(doc, &entry, forms.keep)
+	resolveDocumentBase(doc, &entry)
+	videoKeep := prepareVideos(doc, &entry)
+	stripActive(doc, &entry, forms.keep, videoKeep)
 	if entry.Base == nil {
 		entry.Base = entry.URL
 	}
@@ -215,11 +234,275 @@ func sanitizeStyleText(css string) string {
 	}
 }
 
-func stripActive(parent *html.Node, entry *navigation.Entry, keep map[*html.Node]bool) {
+// resolveDocumentBase finds the first <base href="..."> element so passes
+// running before stripActive can resolve relative URLs against the document base.
+func resolveDocumentBase(root *html.Node, entry *navigation.Entry) {
+	if entry.Base != nil {
+		return
+	}
+	var walk func(*html.Node) bool
+	walk = func(n *html.Node) bool {
+		if n.Type == html.ElementNode {
+			if n.Data == "template" {
+				return false
+			}
+			if n.Data == "base" && n.Namespace == "" {
+				for _, a := range n.Attr {
+					if a.Key == "href" {
+						if baseURL, err := navigation.Resolve(entry.URL, a.Val); err == nil {
+							if entry.CSP == nil || entry.CSP.AllowBaseURI(entry.URL, baseURL) {
+								entry.Base = baseURL
+							}
+						}
+						return true
+					}
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if walk(c) {
+				return true
+			}
+		}
+		return false
+	}
+	walk(root)
+}
+
+// prepareVideos discovers HTML5 <video> elements, records their metadata in
+// entry.Videos, and replaces each <video> node with a native player widget
+// subtree. The returned map marks the generated widget roots so stripActive
+// preserves their browser-owned IDs, image slot srcs, buttons, and sizing.
+func prepareVideos(root *html.Node, entry *navigation.Entry) map[*html.Node]bool {
+	videoKeep := map[*html.Node]bool{}
+	base := entry.Base
+	if base == nil {
+		base = entry.URL
+	}
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			if n.Data == "template" {
+				return
+			}
+			if n.Data == "video" && n.Namespace == "" {
+				idx := len(entry.Videos)
+				id := fmt.Sprintf("ob-video-%d", idx)
+				spec := navigation.VideoSpec{
+					ID:        id,
+					Index:     idx,
+					SrcURL:    extractVideoSource(n, base, entry),
+					PosterURL: resolveVideoURL(attrValue(n, "poster"), base, entry),
+					Width:     parsePositiveInt(attrValue(n, "width")),
+					Height:    parsePositiveInt(attrValue(n, "height")),
+					Controls:  hasAttribute(n, "controls"),
+					Autoplay:  hasAttribute(n, "autoplay"),
+					Loop:      hasAttribute(n, "loop"),
+					Muted:     hasAttribute(n, "muted"),
+				}
+				entry.Videos = append(entry.Videos, spec)
+				wrap := buildVideoWidget(spec)
+				videoKeep[wrap] = true
+				if n.Parent != nil {
+					n.Parent.InsertBefore(wrap, n)
+					n.Parent.RemoveChild(n)
+				}
+				return
+			}
+		}
+		for c := n.FirstChild; c != nil; {
+			next := c.NextSibling
+			walk(c)
+			c = next
+		}
+	}
+	walk(root)
+	return videoKeep
+}
+
+func extractVideoSource(video *html.Node, base *url.URL, entry *navigation.Entry) string {
+	if raw := strings.TrimSpace(attrValue(video, "src")); raw != "" {
+		return resolveVideoURL(raw, base, entry)
+	}
+	bestURL := ""
+	bestRank := -1
+	for c := video.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type != html.ElementNode || c.Data != "source" {
+			continue
+		}
+		raw := strings.TrimSpace(attrValue(c, "src"))
+		if raw == "" {
+			continue
+		}
+		resolved := resolveVideoURL(raw, base, entry)
+		if resolved == "" {
+			continue
+		}
+		rank := videoSourceRank(attrValue(c, "type"))
+		if rank > bestRank {
+			bestRank = rank
+			bestURL = resolved
+		}
+	}
+	return bestURL
+}
+
+func videoSourceRank(rawType string) int {
+	mimeType := strings.ToLower(strings.TrimSpace(strings.Split(rawType, ";")[0]))
+	switch mimeType {
+	case "video/mp4":
+		return 2
+	case "video/webm":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func resolveVideoURL(raw string, base *url.URL, entry *navigation.Entry) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if base != nil {
+		resolved, err := navigation.Resolve(base, trimmed)
+		if err != nil {
+			return ""
+		}
+		if entry.CSP != nil && entry.CSP.UpgradeInsecureRequests() {
+			resolved = entry.CSP.UpgradeURL(resolved)
+		}
+		return resolved.String()
+	}
+	if entry.Embedded {
+		ref, err := url.Parse(trimmed)
+		if err == nil && !ref.IsAbs() && ref.Scheme == "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func parsePositiveInt(raw string) int {
+	v, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+func buildVideoWidget(spec navigation.VideoSpec) *html.Node {
+	idx := strconv.Itoa(spec.Index)
+	wrap := &html.Node{
+		Type:     html.ElementNode,
+		DataAtom: atom.Div,
+		Data:     "div",
+		Attr: []html.Attribute{
+			{Key: "class", Val: "ob-video-wrap"},
+			{Key: "id", Val: "ob-video-wrap-" + idx},
+		},
+	}
+
+	imgAttrs := []html.Attribute{
+		{Key: "class", Val: "ob-video-frame"},
+		{Key: "id", Val: "ob-video-img-" + idx},
+		{Key: "src", Val: spec.ID},
+		{Key: "alt", Val: "Video"},
+	}
+	if style := videoFrameStyle(spec.Width, spec.Height); style != "" {
+		imgAttrs = append(imgAttrs, html.Attribute{Key: "style", Val: style})
+	}
+	wrap.AppendChild(&html.Node{
+		Type:     html.ElementNode,
+		DataAtom: atom.Img,
+		Data:     "img",
+		Attr:     imgAttrs,
+	})
+
+	if spec.Controls || spec.SrcURL != "" {
+		track := &html.Node{Type: html.ElementNode, Data: "button", DataAtom: atom.Button, Attr: []html.Attribute{
+			{Key: "type", Val: "button"}, {Key: "class", Val: "ob-video-track"}, {Key: "id", Val: "ob-video-track-" + idx}, {Key: "aria-label", Val: "Seek"},
+		}}
+		for _, name := range []string{"progress", "thumb", "buffer"} {
+			class := "ob-video-" + name
+			track.AppendChild(&html.Node{Type: html.ElementNode, Data: "span", DataAtom: atom.Span, Attr: []html.Attribute{{Key: "id", Val: class + "-" + idx}, {Key: "class", Val: class}}})
+		}
+		// The layout engine cannot restyle an out-of-flow box, so the positioned
+		// overlay holds an in-flow one that is shown and hidden.
+		overlay := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div, Attr: []html.Attribute{
+			{Key: "class", Val: "ob-video-overlay"},
+		}}
+		controls := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div, Attr: []html.Attribute{
+			{Key: "id", Val: "ob-video-controls-" + idx},
+		}}
+		overlay.AppendChild(controls)
+		controls.AppendChild(track)
+		bar := &html.Node{
+			Type:     html.ElementNode,
+			DataAtom: atom.Div,
+			Data:     "div",
+			Attr: []html.Attribute{
+				{Key: "class", Val: "ob-video-bar"},
+			},
+		}
+		bar.AppendChild(videoButton("ob-video-toggle-"+idx, videoToggleIcon(false)))
+		timeSpan := &html.Node{
+			Type:     html.ElementNode,
+			DataAtom: atom.Span,
+			Data:     "span",
+			Attr: []html.Attribute{
+				{Key: "id", Val: "ob-video-time-" + idx},
+				{Key: "class", Val: "ob-video-time"},
+			},
+		}
+		timeSpan.AppendChild(&html.Node{Type: html.TextNode, Data: "0:00 / 0:00"})
+		bar.AppendChild(timeSpan)
+		bar.AppendChild(videoButton("ob-video-back-"+idx, "-10s"))
+		bar.AppendChild(videoButton("ob-video-fwd-"+idx, "+10s"))
+		bar.AppendChild(videoButton("ob-video-mute-"+idx, "Mute"))
+		controls.AppendChild(bar)
+		wrap.AppendChild(overlay)
+	}
+	return wrap
+}
+
+func videoFrameStyle(width, height int) string {
+	switch {
+	case width > 0 && height > 0:
+		return fmt.Sprintf("width: %dpx; height: %dpx;", width, height)
+	case width > 0:
+		return fmt.Sprintf("width: %dpx;", width)
+	case height > 0:
+		return fmt.Sprintf("height: %dpx;", height)
+	default:
+		return ""
+	}
+}
+
+func videoButton(id, label string) *html.Node {
+	btn := &html.Node{
+		Type:     html.ElementNode,
+		DataAtom: atom.Button,
+		Data:     "button",
+		Attr: []html.Attribute{
+			{Key: "type", Val: "button"},
+			{Key: "id", Val: id},
+			{Key: "class", Val: "ob-video-btn"},
+		},
+	}
+	btn.AppendChild(&html.Node{Type: html.TextNode, Data: label})
+	return btn
+}
+
+func stripActive(parent *html.Node, entry *navigation.Entry, keep, videoKeep map[*html.Node]bool) {
 	allowInlineStyle := entry.CSP == nil || entry.CSP.Allow(policy.CSPDirectiveStyleSrc, entry.URL, nil, true)
 	for n := parent.FirstChild; n != nil; {
 		next := n.NextSibling
 		if n.Type == html.ElementNode {
+			if videoKeep[n] {
+				n = next
+				continue
+			}
 			// Ids starting "ob-" belong to the browser's own controls.
 			for i, a := range n.Attr {
 				if a.Key == "id" && strings.HasPrefix(a.Val, "ob-") {
@@ -336,7 +619,7 @@ func stripActive(parent *html.Node, entry *navigation.Entry, keep map[*html.Node
 					}
 				}
 				n.Attr = kept
-				stripActive(n, entry, keep)
+				stripActive(n, entry, keep, videoKeep)
 				n = next
 				continue
 			}
@@ -365,7 +648,7 @@ func stripActive(parent *html.Node, entry *navigation.Entry, keep map[*html.Node
 				kept = append(kept, a)
 			}
 			n.Attr = kept
-			stripActive(n, entry, keep)
+			stripActive(n, entry, keep, videoKeep)
 		}
 		n = next
 	}

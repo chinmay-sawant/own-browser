@@ -177,7 +177,11 @@ func (c *Client) FetchAsset(ctx context.Context, target *url.URL, kind Kind, max
 	if err != nil {
 		return AssetResponse{}, ErrAddress
 	}
-	req.Header.Set("User-Agent", userAgent)
+	ua := userAgent
+	if h := strings.ToLower(u.Hostname()); h == "fonts.googleapis.com" || h == "fonts.gstatic.com" {
+		ua = fontUserAgent
+	}
+	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", accept)
 	if origin := originHeaderFromContext(ctx); origin != "" {
 		req.Header.Set("Origin", origin)

@@ -40,6 +40,7 @@ var bookmarks = []bookmark{
 	{Label: "Example", URL: "https://example.com/"},
 	{Label: "Google", URL: "https://www.google.com/"},
 	{Label: "YouTube", URL: "https://www.youtube.com/"},
+	{Label: "W3C Video", URL: "https://www.w3.org/2010/05/video/mediaevents.html"},
 }
 
 const (

@@ -48,15 +48,47 @@
     }
 
     const abortError = () => Object.assign(new Error("Request aborted"), {name:"AbortError"});
-    window.fetch = (url, options = {}) => new Promise((resolve, reject) => {
-        const {signal} = options;
+    function encodeBinaryBody(body) {
+        let bytes = null;
+        if (body instanceof ArrayBuffer) bytes = new Uint8Array(body);
+        else if (ArrayBuffer.isView(body)) bytes = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+        if (!bytes) return {body: String(body ?? ""), isBase64: false};
+        const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let out = "";
+        for (let i = 0; i < bytes.length; i += 3) {
+            const b0 = bytes[i];
+            const h1 = i + 1 < bytes.length;
+            const h2 = i + 2 < bytes.length;
+            const b1 = h1 ? bytes[i + 1] : 0;
+            const b2 = h2 ? bytes[i + 2] : 0;
+            out += chars[b0 >> 2] + chars[((b0 & 3) << 4) | (b1 >> 4)] + (h1 ? chars[((b1 & 15) << 2) | (b2 >> 6)] : "=") + (h2 ? chars[b2 & 63] : "=");
+        }
+        return {body: out, isBase64: true};
+    }
+    window.fetch = (input, options = {}) => new Promise((resolve, reject) => {
+        let reqURL = input;
+        let method = options && options.method;
+        let body = options && options.body;
+        let signal = options && options.signal;
+        if (input && typeof input === "object" && typeof input.url === "string") {
+            reqURL = input.url;
+            if (!method && input.method) method = input.method;
+            if (body === undefined && input.body !== undefined) body = input.body;
+            if (!signal && input.signal) signal = input.signal;
+        }
         if (signal?.aborted) return reject(abortError());
-        const id = host.request(String(options.method || "GET").toUpperCase(),String(url),
-            String(options.body ?? ""), (error, data) => {
+        const encoded = encodeBinaryBody(body);
+        const id = host.request(String(method || "GET").toUpperCase(), String(reqURL),
+            encoded.body, (error, data) => {
                 signal?.removeEventListener("abort", abort);
                 if (error) reject(TypeError(error));
-                else resolve(new window.Response(data.body, {status: data.status, headers: data.headers, url: data.url}));
-            });
+                else resolve(new window.Response(data.body, {
+                    status: data.status,
+                    headers: data.headers,
+                    url: data.url,
+                    _buffer: data.buffer
+                }));
+            }, encoded.isBase64);
         function abort() { host.abort(id); reject(abortError()); }
         signal?.addEventListener("abort", abort);
     });
@@ -64,8 +96,14 @@
     window.XMLHttpRequest = class XMLHttpRequest {
         readyState = 0;
         status = 0;
+        statusText = "";
         timeout = 0;
+        responseType = "";
         responseText = "";
+        response = "";
+        responseURL = "";
+        _responseHeaders = null;
+        _requestHeaders = {};
         listeners = new Map();
         addEventListener(name,fn) {
             if (!this.listeners.has(name)) this.listeners.set(name,new Set());
@@ -78,13 +116,26 @@
             for (const fn of this.listeners.get(type) ?? []) fn.call(this,event);
         }
         step(n) { this.readyState=n; this.emit("readystatechange"); }
+        setRequestHeader(name, value) { this._requestHeaders[String(name)] = String(value); }
+        getResponseHeader(name) { return this._responseHeaders ? this._responseHeaders.get(String(name)) : null; }
+        getAllResponseHeaders() {
+            if (!this._responseHeaders) return "";
+            const lines = [];
+            this._responseHeaders.forEach((v, k) => lines.push(k + ": " + v));
+            return lines.join("\r\n");
+        }
         open(method, url, async = true) {
             if (!async) throw Error("synchronous XHR unsupported");
             this.abort();
             this.method = method;
             this.url = String(url);
             this.status = 0;
+            this.statusText = "";
             this.responseText = "";
+            this.response = "";
+            this.responseURL = "";
+            this._responseHeaders = null;
+            this._requestHeaders = {};
             this.step(1);
         }
         abort() { this.controller?.abort(); }
@@ -96,7 +147,7 @@
                 if (this.controller !== controller) return;
                 this.controller = null;
                 clearTimeout(timer);
-                if (type !== "load") { this.status=0; this.responseText=""; }
+                if (type !== "load") { this.status=0; this.responseText=""; this.response = this.responseType === "arraybuffer" ? null : ""; }
                 this.step(4);
                 this.emit(type);
                 this.emit("loadend");
@@ -106,11 +157,29 @@
             fetch(this.url, {method:this.method,body,signal:controller.signal}).then(async response => {
                 if (this.controller !== controller) return;
                 this.status = response.status;
+                this.statusText = response.statusText || "";
+                this.responseURL = response.url || this.url;
+                this._responseHeaders = response.headers;
                 this.step(2);
                 if (this.controller !== controller) return;
-                const text = await response.text();
-                if (this.controller !== controller) return;
-                this.responseText = text;
+                if (this.responseType === "arraybuffer") {
+                    const buf = await response.arrayBuffer();
+                    if (this.controller !== controller) return;
+                    this.response = buf;
+                } else if (this.responseType === "blob") {
+                    const b = await response.blob();
+                    if (this.controller !== controller) return;
+                    this.response = b;
+                } else if (this.responseType === "json") {
+                    const text = await response.text();
+                    if (this.controller !== controller) return;
+                    try { this.response = JSON.parse(text); } catch { this.response = null; }
+                } else {
+                    const text = await response.text();
+                    if (this.controller !== controller) return;
+                    this.responseText = text;
+                    this.response = text;
+                }
                 this.step(3);
                 finish("load");
             }, () => finish("error"));

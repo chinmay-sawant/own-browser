@@ -28,6 +28,7 @@ type FetchRequest struct {
 	Mode            policy.CORSMode        `json:"mode,omitempty"`
 	Credentials     policy.CredentialsMode `json:"credentials,omitempty"`
 	Headers         http.Header            `json:"headers,omitempty"`
+	Body            []byte                 `json:"body,omitempty"`
 	AllowOpaqueBody bool                   `json:"allow_opaque_body,omitempty"`
 }
 
@@ -49,6 +50,25 @@ type RawNetworkResponse struct {
 	Headers    http.Header
 	Body       []byte
 	TLS        policy.TLSState
+}
+
+type reqBodyKey struct{}
+
+// WithRequestBody attaches a binary request body to ctx for TransportFunc implementations.
+func WithRequestBody(ctx context.Context, body []byte) context.Context {
+	if len(body) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, reqBodyKey{}, body)
+}
+
+// RequestBodyFromContext extracts the binary request body attached by ResourceRouter.
+func RequestBodyFromContext(ctx context.Context) []byte {
+	if ctx == nil {
+		return nil
+	}
+	b, _ := ctx.Value(reqBodyKey{}).([]byte)
+	return b
 }
 
 // TransportFunc executes a single non-redirecting network hop.
@@ -145,7 +165,8 @@ func (rr *ResourceRouter) Fetch(ctx context.Context, sess *DocumentSession, req 
 				hopHeaders.Set("Origin", originVal)
 			}
 		}
-		rawResp, err := rr.transport(ctx, method, currentURL, hopHeaders)
+		hopCtx := WithRequestBody(ctx, req.Body)
+		rawResp, err := rr.transport(hopCtx, method, currentURL, hopHeaders)
 		if err != nil {
 			return FetchResponse{}, err
 		}

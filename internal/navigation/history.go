@@ -22,6 +22,8 @@ type Entry struct {
 	State       string
 	// Forms describes the page's forms, which the shell submits itself.
 	Forms []Form
+	// Videos describes HTML5 <video> elements discovered on the page.
+	Videos []VideoSpec
 	// NewTabLinks holds the addresses of links with target="_blank".
 	NewTabLinks map[string]bool
 	// CSP holds the parsed Content-Security-Policy for the document, if any.

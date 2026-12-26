@@ -446,3 +446,383 @@ func TestDocumentCurrentScript(t *testing.T) {
 		t.Fatalf("got %q, want s1|true", got)
 	}
 }
+
+func TestWebAPIsPrototypesMessageChannelAndImplementation(t *testing.T) {
+	rt := browserRuntime(t, `<body><div id="box"></div></body>`, Options{})
+	runJS(t, rt, `
+		// DOM interface prototypes are defined and extendable
+		const ctors = [
+			Node, Element, HTMLElement, SVGElement, HTMLTemplateElement,
+			HTMLUnknownElement, HTMLCanvasElement, Document, DocumentFragment,
+			ShadowRoot, CharacterData, Text, Comment, Window, CustomElementRegistry
+		];
+		console.log("protos:", ctors.every(c => c && typeof c.prototype === "object" && c.prototype !== null));
+
+		// Performance timing
+		console.log("timing:", typeof performance.timing.navigationStart === "number" &&
+			typeof performance.timing.responseStart === "number" &&
+			performance.timing.responseStart >= performance.timing.navigationStart);
+
+		// Event subclasses
+		const me = new MouseEvent("click", {clientX: 12, clientY: 34, bubbles: true});
+		const ke = new KeyboardEvent("keydown", {key: "Enter", code: "Enter"});
+		const ee = new ErrorEvent("error", {message: "boom"});
+		console.log("events:", me.clientX, me.clientY, ke.key, ee.message, me instanceof Event);
+
+		// document.implementation.createHTMLDocument
+		const sub = document.implementation.createHTMLDocument("Sub");
+		const p = sub.createElement("p");
+		p.textContent = "hello";
+		sub.body.appendChild(p);
+		console.log("impl:", sub.nodeType, sub.title, sub.body.textContent);
+
+		// Canvas 2D context stub
+		const c = document.createElement("canvas");
+		const ctx = c.getContext("2d");
+		const nonCanvas = document.createElement("div").getContext("2d");
+		console.log("canvas:", Boolean(ctx && typeof ctx.fillRect === "function"), nonCanvas === null);
+
+		// CustomElementRegistry
+		function MyEl() {}
+		const pending = customElements.whenDefined("x-demo").then(ctor => console.log("defined:", ctor === MyEl));
+		customElements.define("x-demo", MyEl);
+		console.log("ce:", customElements.get("x-demo") === MyEl);
+
+		// MessageChannel / MessagePort
+		const ch = new MessageChannel();
+		ch.port2.onmessage = e => console.log("msg:", e.data);
+		ch.port1.postMessage("ping");
+	`)
+	entries := rt.Console().Entries()
+	joined := strings.Join(entries, "\n")
+	for _, want := range []string{
+		"protos: true",
+		"timing: true",
+		"events: 12 34 Enter boom true",
+		"impl: 9 Sub hello",
+		"canvas: true true",
+		"ce: true",
+		"defined: true",
+		"msg: ping",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("console missing %q;\ngot:\n%s", want, joined)
+		}
+	}
+}
+
+func TestReadyStateLocationCookieAnchorAndFile(t *testing.T) {
+	src := `<!doctype html><html><head><script>
+		console.log("head:", document.readyState, document.querySelector(".late") === null);
+		document.addEventListener("DOMContentLoaded", () => {
+			console.log("dcl:", document.readyState, document.querySelector(".late") !== null);
+		});
+	</script></head><body><div class="late">ok</div></body></html>`
+	rt := browserRuntime(t, src, Options{})
+	rt.StartDocument(t.Context(), ExtractScripts(rt.Document()))
+	runJS(t, rt, `
+		console.log("done:", document.readyState);
+		console.log("loc:", document.location === window.location, typeof document.location.href);
+		document.cookie = "a=1; path=/";
+		document.cookie = "b=2";
+		console.log("cookie:", document.cookie);
+		const a = document.createElement("a");
+		a.href = "https://sub.example.org:8443/p/q?k=v#h";
+		console.log("anchor:", a.protocol, a.hostname, a.port, a.pathname, a.search, a.hash);
+		const f = new File(["hello"], "note.txt", {type: "text/plain"});
+		console.log("file:", f instanceof Blob, f.name, f.size, f.type);
+	`)
+	entries := rt.Console().Entries()
+	joined := strings.Join(entries, "\n")
+	for _, want := range []string{
+		"head: loading true",
+		"dcl: complete true",
+		"done: complete",
+		"loc: true string",
+		"cookie: a=1; b=2",
+		"anchor: https: sub.example.org 8443 /p/q ?k=v #h",
+		"file: true note.txt 5 text/plain",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("console missing %q;\ngot:\n%s", want, joined)
+		}
+	}
+}
+
+func TestBinaryResponseAndReadableStream(t *testing.T) {
+	rt := browserRuntime(t, `<!doctype html><html><body></body></html>`, Options{})
+	runJS(t, rt, `
+		const raw = new Uint8Array([0x00, 0xFF, 0x80, 0xD8, 0xD9]);
+		const r1 = new Response(raw, {status: 200, headers: {"Content-Type": "video/mp4"}});
+		const r2 = r1.clone();
+		const r3 = r1.clone();
+		const r4 = r1.clone();
+
+		r1.arrayBuffer().then(buf => {
+			const u = new Uint8Array(buf);
+			console.log("ab:", u.length, u[0], u[1], u[2], u[3], u[4]);
+		});
+		r2.bytes().then(u => {
+			console.log("bytes:", u.length, u[1], u[4]);
+		});
+		r3.blob().then(b => {
+			console.log("blob:", b instanceof Blob, b.size, b.type);
+		});
+		(async () => {
+			const reader = r4.body.getReader();
+			console.log("locked:", r4.body.locked);
+			const c1 = await reader.read();
+			const c2 = await reader.read();
+			reader.releaseLock();
+			console.log("stream:", c1.done, c1.value.length, c1.value[1], c2.done, r4.body.locked);
+		})();
+	`)
+	entries := rt.Console().Entries()
+	joined := strings.Join(entries, "\n")
+	for _, want := range []string{
+		"ab: 5 0 255 128 216 217",
+		"bytes: 5 255 217",
+		"blob: true 5 video/mp4",
+		"locked: true",
+		"stream: false 5 255 true false",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("console missing %q;\ngot:\n%s", want, joined)
+		}
+	}
+}
+
+func TestWebComponentsV1AndShadowDOM(t *testing.T) {
+	rt := browserRuntime(t, `<!doctype html><html><body>
+		<template id="tpl"><span class="hdr"><slot name="title">DefaultTitle</slot></span><div class="body"><slot>FallbackBody</slot></div></template>
+		<my-card id="existing" label="alpha"><b slot="title">Hello</b><p>World</p></my-card>
+		<div id="closed-host"></div>
+	</body></html>`, Options{})
+	runJS(t, rt, `
+		const tpl = document.getElementById("tpl");
+		console.log("tpl:", tpl.content instanceof DocumentFragment, tpl.content.childNodes.length);
+
+		class MyCard extends HTMLElement {
+			static get observedAttributes() { return ["label"]; }
+			constructor() {
+				super();
+				const sr = this.attachShadow({mode: "open"});
+				sr.appendChild(tpl.content.cloneNode(true));
+			}
+			connectedCallback() { console.log("connected:", this.id || this.tagName); }
+			disconnectedCallback() { console.log("disconnected:", this.id || this.tagName); }
+			attributeChangedCallback(name, oldVal, newVal) {
+				console.log("attr:", name, oldVal, "->", newVal);
+			}
+		}
+
+		customElements.define("my-card", MyCard);
+
+		const existing = document.getElementById("existing");
+		console.log("upgraded:", existing instanceof MyCard, existing instanceof HTMLElement, existing.shadowRoot !== null);
+
+		const titleSlot = existing.shadowRoot.querySelector('slot[name="title"]');
+		const bodySlot = existing.shadowRoot.querySelector('slot:not([name])');
+		console.log("slots:",
+			titleSlot.assignedElements().map(e => e.textContent).join(","),
+			bodySlot.assignedElements().map(e => e.textContent).join(","),
+			existing.firstElementChild.assignedSlot === titleSlot
+		);
+		console.log("roots:",
+			titleSlot.getRootNode() === existing.shadowRoot,
+			titleSlot.getRootNode({composed: true}) === document,
+			titleSlot.isConnected
+		);
+
+		existing.setAttribute("label", "beta");
+
+		// Construct via new MyCard() and test connect/disconnect + slot fallback flatten
+		const created = new MyCard();
+		created.id = "created";
+		document.body.appendChild(created);
+		const fallbackSlot = created.shadowRoot.querySelector('slot:not([name])');
+		console.log("fallback:", fallbackSlot.assignedNodes().length, fallbackSlot.assignedNodes({flatten: true})[0].textContent);
+		document.body.removeChild(created);
+
+		// Closed shadow root
+		const closedHost = document.getElementById("closed-host");
+		const closedSR = closedHost.attachShadow({mode: "closed"});
+		console.log("closed:", closedSR.mode, closedHost.shadowRoot === null, closedSR.host === closedHost);
+	`)
+	entries := rt.Console().Entries()
+	joined := strings.Join(entries, "\n")
+	for _, want := range []string{
+		"tpl: true 2",
+		"attr: label null -> alpha",
+		"connected: existing",
+		"upgraded: true true true",
+		"slots: Hello World true",
+		"roots: true true true",
+		"attr: label alpha -> beta",
+		"connected: created",
+		"fallback: 0 FallbackBody",
+		"disconnected: created",
+		"closed: closed true true",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("console missing %q;\ngot:\n%s", want, joined)
+		}
+	}
+}
+
+func TestHTMLMediaElementAndMSE(t *testing.T) {
+	rt := browserRuntime(t, `<body><video id="v" poster="p.png" controls></video><audio id="a"></audio><div id="d"></div></body>`, Options{})
+	runJS(t, rt, `
+		const v = document.getElementById("v");
+		const a = document.getElementById("a");
+		const d = document.getElementById("d");
+
+		// Constructors & instanceof
+		console.log("ctors:",
+			typeof HTMLMediaElement,
+			typeof HTMLVideoElement,
+			typeof HTMLAudioElement,
+			v instanceof HTMLVideoElement,
+			v instanceof HTMLMediaElement,
+			v instanceof HTMLAudioElement,
+			a instanceof HTMLAudioElement,
+			a instanceof HTMLMediaElement,
+			d instanceof HTMLMediaElement
+		);
+
+		// Initial properties & attribute reflection
+		console.log("init:",
+			v.poster, v.controls, v.autoplay, v.loop, v.muted,
+			v.volume, v.paused, v.ended, v.currentTime, Number.isNaN(v.duration),
+			v.readyState, v.networkState, v.videoWidth, v.videoHeight,
+			v.buffered.length, v.played.length, v.seekable.length
+		);
+
+		v.volume = 2.5;
+		const volHigh = v.volume;
+		v.volume = -1;
+		const volLow = v.volume;
+		v.volume = 0.5;
+		v.autoplay = true;
+		v.loop = true;
+		v.muted = true;
+		v.poster = "next.jpg";
+		v.currentTime = 12.5;
+		console.log("props:", volHigh, volLow, v.volume, v.hasAttribute("autoplay"), v.hasAttribute("loop"), v.muted, v.getAttribute("poster"), v.currentTime);
+
+		// canPlayType
+		console.log("canPlay:",
+			v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'),
+			v.canPlayType('video/webm; codecs="vp9, opus"'),
+			v.canPlayType('video/webm; codecs="vp8, vorbis"'),
+			v.canPlayType('video/mp4; codecs="av01.0.04M.08"'),
+			a.canPlayType("audio/mpeg"),
+			a.canPlayType('audio/mp4; codecs="mp4a.40.2"'),
+			a.canPlayType('audio/ogg; codecs="vorbis"'),
+			a.canPlayType('audio/webm; codecs="opus"'),
+			v.canPlayType("video/mp4"),
+			v.canPlayType("video/webm"),
+			v.canPlayType("video/ogg"),
+			v.canPlayType("") === "",
+			v.canPlayType("video/x-unknown") === "",
+			v.canPlayType('video/mp4; codecs="bogus"') === ""
+		);
+
+		// play() and pause()
+		const playEvents = [];
+		v.addEventListener("play", () => playEvents.push("play"));
+		v.addEventListener("playing", () => playEvents.push("playing"));
+		v.addEventListener("pause", () => playEvents.push("pause"));
+		const playPromise = v.play();
+		const afterPlayPaused = v.paused;
+		v.pause();
+		console.log("playback:", playPromise instanceof Promise, afterPlayPaused, v.paused, playEvents.join(","));
+
+		// MediaSource.isTypeSupported
+		console.log("mseSupport:",
+			MediaSource.isTypeSupported('video/mp4; codecs="avc1.64001F, mp4a.40.2"'),
+			MediaSource.isTypeSupported('video/webm; codecs="vp8, vorbis"'),
+			MediaSource.isTypeSupported('video/webm; codecs="vp9, opus"'),
+			MediaSource.isTypeSupported('video/mp4; codecs="av01.0.04M.08"'),
+			MediaSource.isTypeSupported(""),
+			MediaSource.isTypeSupported("text/plain"),
+			MediaSource.isTypeSupported('video/mp4; codecs="unknown"')
+		);
+
+		// URL.createObjectURL for Blob & File
+		const blobUrl = URL.createObjectURL(new Blob(["abc"], {type: "text/plain"}));
+		const fileUrl = URL.createObjectURL(new File(["xyz"], "f.txt"));
+		console.log("blobUrls:", blobUrl.startsWith("blob:"), fileUrl.startsWith("blob:"), blobUrl !== fileUrl);
+		URL.revokeObjectURL(blobUrl);
+		URL.revokeObjectURL(fileUrl);
+
+		// Full MSE pipeline: createObjectURL -> video.src -> sourceopen -> addSourceBuffer -> appendBuffer -> updateend -> endOfStream
+		const ms = new MediaSource();
+		const mseLog = [];
+		ms.addEventListener("sourceopen", () => {
+			mseLog.push("sourceopen:" + ms.readyState);
+
+			// Invalid MIME throws NotSupportedError DOMException
+			let badName = "";
+			try { ms.addSourceBuffer("text/plain"); }
+			catch (e) { badName = e.name + ":" + (e instanceof DOMException); }
+			mseLog.push("bad:" + badName);
+
+			const sb = ms.addSourceBuffer('video/mp4; codecs="avc1.42E01E, mp4a.40.2"');
+			mseLog.push("sbs:" + ms.sourceBuffers.length + ":" + ms.activeSourceBuffers.length + ":" + sb.mode + ":" + sb.timestampOffset + ":" + sb.appendWindowStart + ":" + (sb.appendWindowEnd === Infinity));
+
+			sb.addEventListener("updatestart", () => mseLog.push("updatestart:" + sb.updating));
+			sb.addEventListener("update", () => mseLog.push("update:" + sb.updating));
+			sb.onupdateend = () => {
+				mseLog.push("updateend:" + sb.updating + ":" + sb.buffered.length + ":" + (sb.buffered.end(0) > sb.buffered.start(0)) + ":" + (v.buffered.length > 0));
+				ms.endOfStream();
+			};
+			sb.appendBuffer(new Uint8Array(32000));
+			mseLog.push("appending:" + sb.updating);
+		});
+		ms.onsourceended = () => {
+			mseLog.push("sourceended:" + ms.readyState);
+			console.log("mse:", mseLog.join("|"));
+		};
+
+		const msUrl = URL.createObjectURL(ms);
+		v.src = msUrl;
+		console.log("srcAttr:", v.getAttribute("src") === msUrl, v.currentSrc === msUrl);
+	`)
+	entries := rt.Console().Entries()
+	joined := strings.Join(entries, "\n")
+	for _, want := range []string{
+		"ctors: function function function true true false true true false",
+		"init: p.png true false false false 1 true false 0 true 0 0 0 0 0 0 0",
+		"props: 1 0 0.5 true true true next.jpg 12.5",
+		"canPlay: probably probably probably probably probably probably probably probably maybe maybe maybe true true true",
+		"playback: true false true play,playing,pause",
+		"mseSupport: true true true true false false false",
+		"blobUrls: true true true",
+		"srcAttr: true true",
+		"mse: sourceopen:open|bad:NotSupportedError:true|sbs:1:1:segments:0:0:true|appending:true|updatestart:true|update:false|updateend:false:1:true:true|sourceended:ended",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("console missing %q;\ngot:\n%s", want, joined)
+		}
+	}
+
+	// Also test video.load() re-opening a MediaSource via src attribute
+	runJS(t, rt, `
+		const v2 = document.createElement("video");
+		const ms2 = new MediaSource();
+		const url2 = URL.createObjectURL(ms2);
+		let opened = 0;
+		ms2.onsourceopen = () => { opened++; };
+		v2.setAttribute("src", url2);
+		v2.currentTime = 5;
+		v2.load();
+		queueMicrotask(() => {
+			console.log("load:", v2.readyState, v2.currentTime, opened, ms2.readyState);
+		});
+	`)
+	entries = rt.Console().Entries()
+	if !strings.Contains(strings.Join(entries, "\n"), "load: 0 0 1 open") {
+		t.Fatalf("load test failed; got:\n%s", strings.Join(entries, "\n"))
+	}
+}

@@ -331,6 +331,74 @@ func TestParseCSPHeadersIntersectionAndDirectives(t *testing.T) {
 	}
 }
 
+func TestRealWorldCSPHeaders(t *testing.T) {
+	// 1. YouTube: dual CSP headers with require-trusted-types-for + strict-dynamic/nonce with https:/http:/'unsafe-inline' fallback
+	ytDoc := mustParseURL(t, "https://www.youtube.com/")
+	ytScript := mustParseURL(t, "https://www.youtube.com/s/desktop/10f48ce7/jsbin/spf.vflset/spf.js")
+	ytPol, err := ParseCSPHeaders([]string{
+		"require-trusted-types-for 'script'",
+		"base-uri 'self';object-src 'none';script-src 'nonce--ETJcvQ-IRNCm-ddQBe6ew' 'unsafe-inline' 'strict-dynamic' https: http: 'unsafe-eval';report-uri https://csp.withgoogle.com/csp/youtube_main/strict",
+	})
+	if err != nil {
+		t.Fatalf("ParseCSPHeaders(youtube): %v", err)
+	}
+	if !ytPol.Enforceable {
+		t.Fatalf("expected YouTube CSP to be enforceable, got reason: %s", ytPol.UnsupportedReason)
+	}
+	if err := AllowRemoteScript(ytPol, ytDoc, ytScript); err != nil {
+		t.Fatalf("expected YouTube script allowed, got %v", err)
+	}
+	if !ytPol.AllowInlineScript(ytDoc, "-ETJcvQ-IRNCm-ddQBe6ew", "var ytInitialData = {};") {
+		t.Fatal("expected YouTube inline script allowed")
+	}
+
+	// 2. Go Docs: sha256 inline hashes alongside host allowlist
+	goDoc := mustParseURL(t, "https://go.dev/doc/effective_go")
+	goScript := mustParseURL(t, "https://go.dev/js/site.js")
+	evilScript := mustParseURL(t, "https://evil.test/x.js")
+	goPol, err := ParseCSPHeaders([]string{
+		"connect-src 'self' www.google-analytics.com ; default-src 'self' ; font-src 'self' fonts.googleapis.com fonts.gstatic.com data: ; frame-ancestors 'self' ; frame-src 'self' www.youtube.com ; img-src 'self' data: * ; object-src 'none' ; script-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=' www.google.com www.googletagmanager.com ; style-src 'self' 'unsafe-inline' fonts.googleapis.com ;",
+	})
+	if err != nil {
+		t.Fatalf("ParseCSPHeaders(go.dev): %v", err)
+	}
+	if !goPol.Enforceable {
+		t.Fatalf("expected go.dev CSP to be enforceable, got reason: %s", goPol.UnsupportedReason)
+	}
+	if err := AllowRemoteScript(goPol, goDoc, goScript); err != nil {
+		t.Fatalf("expected go.dev same-origin script allowed, got %v", err)
+	}
+	if err := AllowRemoteScript(goPol, goDoc, evilScript); !errors.Is(err, ErrCSPBlocked) {
+		t.Fatalf("expected evil.test script blocked on go.dev, got %v", err)
+	}
+	// Empty string has SHA-256 47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+	if !goPol.AllowInlineScript(goDoc, "", "") {
+		t.Fatal("expected inline script matching sha256 hash to be allowed")
+	}
+	if goPol.AllowInlineScript(goDoc, "", "alert(1)") {
+		t.Fatal("expected unhashed inline script to be blocked without 'unsafe-inline'")
+	}
+
+	// 3. Wikipedia: 'unsafe-eval', blob:, host allowlist, report-uri, report-to
+	wikiDoc := mustParseURL(t, "https://en.wikipedia.org/wiki/Portable_Network_Graphics")
+	wikiScript := mustParseURL(t, "https://en.wikipedia.org/w/load.php?modules=startup")
+	wikiPol, err := ParseCSPHeaders([]string{
+		"script-src 'unsafe-eval' blob: 'self' *.wikimedia.org *.wikipedia.org 'unsafe-inline'; default-src 'self' data: blob: upload.wikimedia.org; style-src 'self' data: blob: 'unsafe-inline'; object-src 'none'; report-uri /w/api.php?action=cspreport&format=json; report-to csp-report-to-endpoint",
+	})
+	if err != nil {
+		t.Fatalf("ParseCSPHeaders(wikipedia): %v", err)
+	}
+	if !wikiPol.Enforceable {
+		t.Fatalf("expected Wikipedia CSP to be enforceable, got reason: %s", wikiPol.UnsupportedReason)
+	}
+	if err := AllowRemoteScript(wikiPol, wikiDoc, wikiScript); err != nil {
+		t.Fatalf("expected Wikipedia script allowed, got %v", err)
+	}
+	if err := AllowRemoteScript(wikiPol, wikiDoc, evilScript); !errors.Is(err, ErrCSPBlocked) {
+		t.Fatalf("expected evil.test script blocked on Wikipedia, got %v", err)
+	}
+}
+
 func TestCSPFormActionBaseURIAndUpgradeInsecureRequests(t *testing.T) {
 	doc := mustParseURL(t, "https://a.test/form")
 	sameTarget := mustParseURL(t, "https://a.test/submit")

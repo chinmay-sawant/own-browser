@@ -16,7 +16,8 @@ import (
 // from OwnFrame's vector display-list path and falling back to the 64MP software
 // bitmap rasterizer.
 const DefaultTheme = "html {color-scheme: only light !important; min-height: 100vh}\n" +
-	"*, *::before, *::after {background-attachment: scroll !important; mask: none !important; mask-image: none !important; -webkit-mask: none !important; -webkit-mask-image: none !important}"
+	"*, *::before, *::after {background-attachment: scroll !important; mask: none !important; mask-image: none !important; -webkit-mask: none !important; -webkit-mask-image: none !important}\n" +
+	`:where(button:not([class^="ob-"])) {display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box}`
 
 // StrictReplayTheme strips additional CSS features that can force OwnFrame onto
 // the software bitmap rasterizer (unsupported filters, non-separable blend modes,
@@ -37,6 +38,7 @@ func NewSize(ctx context.Context, source string, width, height int) (*ownframe.P
 // NewSizeWithOptions lays out an independent candidate with optional OwnFrame
 // configuration such as ownframe.WithPerf(true) for developer diagnostics.
 func NewSizeWithOptions(ctx context.Context, source string, width, height int, opts ...ownframe.Option) (*ownframe.Page, error) {
+	source = normalizeHTML(source)
 	newPage := func(theme string) (*ownframe.Page, error) {
 		page, err := ownframe.NewWithOptions(ownframe.Config{
 			Title:       "Own Browser",
@@ -66,5 +68,5 @@ func NewSizeWithOptions(ctx context.Context, source string, width, height int, o
 
 // Load adds another literal document to the page's history.
 func Load(ctx context.Context, page *ownframe.Page, source string) error {
-	return page.Load(ctx, source, ownframe.LoadOptions{StaticHTML: true})
+	return page.Load(ctx, normalizeHTML(source), ownframe.LoadOptions{StaticHTML: true})
 }

@@ -3,6 +3,7 @@ package script
 import (
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"errors"
 	"mime"
 	"net/http"
@@ -252,6 +253,9 @@ func (r *Runtime) requestBroker(
 		Credentials:     creds,
 		AllowOpaqueBody: allowOpaque,
 	}
+	if body != "" {
+		req.Body = []byte(body)
+	}
 	go func() {
 		fresp, err := router.Fetch(ctx, sess, req)
 		if ctx.Err() == context.Canceled {
@@ -322,12 +326,18 @@ func (r *Runtime) finishRequest(id int, resp resource.Response, err error) bool 
 }
 
 func (r *Runtime) jsRequest(_ context.Context, _ ekuma.Value, a []ekuma.Value) (any, error) {
-	if len(a) != 4 || a[3].Type() != ekuma.TypeFunction {
+	if len(a) < 4 || a[3].Type() != ekuma.TypeFunction {
 		return nil, errors.New("invalid request")
 	}
 	target, err := navigation.Resolve(r.page.url, a[1].String())
 	if err != nil {
 		return nil, err
+	}
+	bodyStr := a[2].String()
+	if len(a) >= 5 && a[4].Bool() && bodyStr != "" {
+		if decoded, err := base64.StdEncoding.DecodeString(bodyStr); err == nil {
+			bodyStr = string(decoded)
+		}
 	}
 	cb := a[3]
 	onDone := func(resp resource.Response, err error) {
@@ -357,12 +367,18 @@ func (r *Runtime) jsRequest(_ context.Context, _ ekuma.Value, a []ekuma.Value) (
 		if resp.URL != nil {
 			urlStr = resp.URL.String()
 		}
-		r.invokeCallback(cb, "", map[string]any{"status": resp.Status, "url": urlStr, "headers": headers, "body": resp.Body})
+		r.invokeCallback(cb, "", map[string]any{
+			"status":  resp.Status,
+			"url":     urlStr,
+			"headers": headers,
+			"body":    resp.Body,
+			"buffer":  r.vm.NewArrayBuffer([]byte(resp.Body)),
+		})
 	}
 	if r.opts.Page.Router != nil && r.opts.Page.Session != nil {
-		return r.requestBroker(target, a[0].String(), a[2].String(), policy.ResourceFetch, policy.CORSModeCORS, policy.CredentialsSameOrigin, false, onDone)
+		return r.requestBroker(target, a[0].String(), bodyStr, policy.ResourceFetch, policy.CORSModeCORS, policy.CredentialsSameOrigin, false, onDone)
 	}
-	return r.request(target, a[0].String(), a[2].String(), false, onDone)
+	return r.request(target, a[0].String(), bodyStr, false, onDone)
 }
 
 func (r *Runtime) jsAbort(_ context.Context, _ ekuma.Value, a []ekuma.Value) (any, error) {

@@ -26,7 +26,7 @@ const (
 type scriptQueue struct {
 	blocking, deferred []*scriptJob
 	async              int
-	ready              bool
+	parsed, ready      bool
 	sources            map[string]*moduleSource
 	bytes              int
 }
@@ -103,7 +103,7 @@ func (r *Runtime) StartDocument(ctx context.Context, scripts []InlineScript) {
 		if !module && sc.node != nil && sc.node.HasAttribute("nomodule") {
 			continue
 		}
-		if !sc.external && !r.allowInlineScript(docURL) {
+		if !sc.external && !r.allowInlineScript(docURL, sc) {
 			if r.opts.OnDiagnostic != nil {
 				r.opts.OnDiagnostic(formatDiagnostic(r.sourceURL, policy.ErrCSPBlocked))
 			}
@@ -207,11 +207,15 @@ func (r *Runtime) documentOriginURL() *url.URL {
 	return r.opts.Page.URL
 }
 
-func (r *Runtime) allowInlineScript(docURL *url.URL) bool {
+func (r *Runtime) allowInlineScript(docURL *url.URL, sc InlineScript) bool {
 	if r.opts.Page.Session == nil || r.opts.Page.Session.CSP == nil {
 		return true
 	}
-	return r.opts.Page.Session.CSP.Allow(policy.CSPDirectiveScriptSrc, docURL, nil, true)
+	var nonce string
+	if sc.node != nil {
+		nonce, _ = sc.node.GetAttribute("nonce")
+	}
+	return r.opts.Page.Session.CSP.AllowInlineScript(docURL, nonce, sc.Body)
 }
 
 func (r *Runtime) documentBaseURL() *url.URL {
@@ -314,7 +318,7 @@ func (r *Runtime) progress(ctx context.Context, q *scriptQueue) {
 	if q.ready || r.Disposed() {
 		return
 	}
-	for _, list := range []*[]*scriptJob{&q.blocking, &q.deferred} {
+	for i, list := range []*[]*scriptJob{&q.blocking, &q.deferred} {
 		for len(*list) > 0 {
 			job := (*list)[0]
 			if !job.ready {
@@ -332,6 +336,9 @@ func (r *Runtime) progress(ctx context.Context, q *scriptQueue) {
 					}
 				}
 			}
+		}
+		if i == 0 {
+			q.parsed = true
 		}
 	}
 	q.ready = true

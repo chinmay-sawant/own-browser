@@ -45,7 +45,7 @@
       "area": "dom-nodes",
       "kind": "wpt",
       "fixture": "fixtures/wpt-unsupported-shadow.html",
-      "description": "Element.prototype.attachShadow open mode probe (currently unsupported API)",
+      "description": "Element.prototype.attachShadow open mode probe",
       "owner": "own-browser/script"
     },
     {

@@ -628,6 +628,17 @@ func (rc *svgRenderCtx) renderNode(n *svgNode, mat svgMatrix, parentStyle svgSty
 		mat = mat.mul(parseSVGTransform(tr))
 	}
 
+	if maskID := extractSVGMaskID(n.attrs); maskID != "" && useDepth < maxSVGUseDepth {
+		if maskNode, ok := rc.defs[maskID]; ok && maskNode != nil && maskNode.tag == "mask" {
+			rc.renderMaskedNode(n, maskNode, mat, st, useDepth)
+			return
+		}
+	}
+
+	rc.renderNodeBody(n, mat, st, useDepth)
+}
+
+func (rc *svgRenderCtx) renderNodeBody(n *svgNode, mat svgMatrix, st svgStyle, useDepth int) {
 	switch n.tag {
 	case "svg", "g", "a", "symbol":
 		for _, child := range n.children {
@@ -689,6 +700,125 @@ func (rc *svgRenderCtx) renderNode(n *svgNode, mat svgMatrix, parentStyle svgSty
 		}
 		rc.paintOps(ops, mat, st)
 	}
+}
+
+func extractSVGMaskID(attrs map[string]string) string {
+	raw := strings.TrimSpace(attrs["mask"])
+	if rawStyle, ok := attrs["style"]; ok && rawStyle != "" {
+		for _, decl := range strings.Split(rawStyle, ";") {
+			colon := strings.IndexByte(decl, ':')
+			if colon < 0 {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(decl[:colon]), "mask") {
+				val := strings.TrimSpace(decl[colon+1:])
+				val = strings.TrimSuffix(strings.TrimSpace(val), "!important")
+				raw = strings.TrimSpace(val)
+			}
+		}
+	}
+	return parseSVGLocalURLRef(raw)
+}
+
+func parseSVGLocalURLRef(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) < 6 || !strings.EqualFold(s[:4], "url(") || s[len(s)-1] != ')' {
+		return ""
+	}
+	inner := strings.TrimSpace(s[4 : len(s)-1])
+	if len(inner) >= 2 && ((inner[0] == '"' && inner[len(inner)-1] == '"') || (inner[0] == '\'' && inner[len(inner)-1] == '\'')) {
+		inner = strings.TrimSpace(inner[1 : len(inner)-1])
+	}
+	if !strings.HasPrefix(inner, "#") || len(inner) == 1 {
+		return ""
+	}
+	return inner[1:]
+}
+
+func isSVGAlphaMask(maskNode *svgNode) bool {
+	if strings.EqualFold(strings.TrimSpace(maskNode.attrs["mask-type"]), "alpha") {
+		return true
+	}
+	if rawStyle, ok := maskNode.attrs["style"]; ok && rawStyle != "" {
+		for _, decl := range strings.Split(rawStyle, ";") {
+			colon := strings.IndexByte(decl, ':')
+			if colon < 0 {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(decl[:colon]), "mask-type") {
+				val := strings.TrimSpace(decl[colon+1:])
+				val = strings.TrimSuffix(strings.TrimSpace(val), "!important")
+				return strings.EqualFold(strings.TrimSpace(val), "alpha")
+			}
+		}
+	}
+	return false
+}
+
+func (rc *svgRenderCtx) renderMaskedNode(n, maskNode *svgNode, mat svgMatrix, st svgStyle, useDepth int) {
+	bounds := rc.dst.Bounds()
+	contentBuf := image.NewRGBA(bounds)
+	contentCtx := &svgRenderCtx{
+		dst:      contentBuf,
+		defs:     rc.defs,
+		segments: rc.segments,
+	}
+	contentCtx.renderNodeBody(n, mat, st, useDepth+1)
+	rc.segments = contentCtx.segments
+
+	maskBuf := image.NewRGBA(bounds)
+	maskCtx := &svgRenderCtx{
+		dst:      maskBuf,
+		defs:     rc.defs,
+		segments: rc.segments,
+	}
+	maskMat := mat
+	if tr := strings.TrimSpace(maskNode.attrs["transform"]); tr != "" {
+		maskMat = maskMat.mul(parseSVGTransform(tr))
+	}
+	maskStyle := svgStyle{
+		hasFill:       true,
+		fill:          color.RGBA{R: 0, G: 0, B: 0, A: 255},
+		strokeWidth:   1,
+		opacity:       1,
+		fillOpacity:   1,
+		strokeOpacity: 1,
+		currentColor:  st.currentColor,
+	}.applyAttrs(maskNode.attrs)
+	for _, child := range maskNode.children {
+		maskCtx.renderNode(child, maskMat, maskStyle, useDepth+1)
+	}
+	rc.segments = maskCtx.segments
+
+	alphaMask := isSVGAlphaMask(maskNode)
+	for i := 0; i+3 < len(contentBuf.Pix); i += 4 {
+		if contentBuf.Pix[i+3] == 0 {
+			continue
+		}
+		var factor float64
+		if alphaMask {
+			factor = float64(maskBuf.Pix[i+3]) / 255.0
+		} else {
+			// In premultiplied RGBA, R/G/B already include the mask pixel's alpha,
+			// so Rec. 709 luminance directly yields luminance * alpha in [0, 1].
+			factor = (0.2126*float64(maskBuf.Pix[i]) + 0.7152*float64(maskBuf.Pix[i+1]) + 0.0722*float64(maskBuf.Pix[i+2])) / 255.0
+		}
+		if factor <= 0 {
+			contentBuf.Pix[i] = 0
+			contentBuf.Pix[i+1] = 0
+			contentBuf.Pix[i+2] = 0
+			contentBuf.Pix[i+3] = 0
+			continue
+		}
+		if factor < 1 {
+			contentBuf.Pix[i] = uint8(math.Round(float64(contentBuf.Pix[i]) * factor))
+			contentBuf.Pix[i+1] = uint8(math.Round(float64(contentBuf.Pix[i+1]) * factor))
+			contentBuf.Pix[i+2] = uint8(math.Round(float64(contentBuf.Pix[i+2]) * factor))
+			contentBuf.Pix[i+3] = uint8(math.Round(float64(contentBuf.Pix[i+3]) * factor))
+		}
+	}
+
+	draw.Draw(rc.dst, bounds, contentBuf, image.Point{}, draw.Over)
 }
 
 type pathOpKind uint8

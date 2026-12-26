@@ -75,6 +75,13 @@ func TestCaptureSampleScreenshots(t *testing.T) {
 			}
 			// One final tick + flush.
 			_ = h.onTick(ctx)
+			if len(h.Tab.videos) > 0 {
+				end := time.Now().Add(4 * time.Second)
+				for time.Now().Before(end) {
+					_ = h.onTick(ctx)
+					time.Sleep(50 * time.Millisecond)
+				}
+			}
 			if !loaded {
 				t.Logf("%s: timed out waiting for load (msg=%q)", tc.name, h.message)
 			}
@@ -90,8 +97,31 @@ func TestCaptureSampleScreenshots(t *testing.T) {
 			if h.docAssets != nil {
 				imgCount = len(h.docAssets.images)
 			}
-			t.Logf("%s (%s): loaded=%v live=%v display=%v boxes=%d ops=%d css=%dB images=%d msg=%q",
-				tc.name, tc.url, loaded, h.live != nil, disp != nil, boxes, ops, cssLen, imgCount, h.message)
+			t.Logf("%s (%s): loaded=%v live=%v display=%v boxes=%d ops=%d css=%dB images=%d videos=%d msg=%q",
+				tc.name, tc.url, loaded, h.live != nil, disp != nil, boxes, ops, cssLen, imgCount, len(h.Tab.videos), h.message)
+			for k, slot := range h.Tab.videos {
+				if slot != nil && slot.player != nil {
+					s := slot.player.Snapshot()
+					appended := 0
+					audioAppended := 0
+					if slot.stream != nil {
+						slot.stream.mu.Lock()
+						appended = slot.stream.appendedBytes
+						slot.stream.mu.Unlock()
+					}
+					if slot.audioStream != nil {
+						slot.audioStream.mu.Lock()
+						audioAppended = slot.audioStream.appendedBytes
+						slot.audioStream.mu.Unlock()
+					}
+					t.Logf("  video[%s]: seq=%d appended=%dB audioAppended=%dB playing=%v err=%q", k, s.FrameSeq, appended, audioAppended, s.Playing, s.Err)
+				}
+			}
+			if h.live != nil {
+				if entries := h.live.runtime.Console().Entries(); len(entries) > 0 {
+					t.Logf("%s console: %v", tc.name, entries)
+				}
+			}
 
 			png := page.Probe().PNGWithContext(ctx)
 			if len(png) == 0 {

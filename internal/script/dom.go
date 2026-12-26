@@ -197,8 +197,13 @@ func (r *Runtime) installDOM(ctx context.Context, global ekuma.Value) error {
 		return err
 	}
 	if err := defAccessor(docObj, "readyState", func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
-		if r.page.scripts != nil && !r.ScriptsDone() {
-			return "interactive", nil
+		if q := r.page.scripts; q != nil {
+			if !q.parsed {
+				return "loading", nil
+			}
+			if !r.ScriptsDone() {
+				return "interactive", nil
+			}
 		}
 		return "complete", nil
 	}, nil); err != nil {

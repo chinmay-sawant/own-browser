@@ -295,9 +295,7 @@ func (d *Document) snapshot(keys map[*html.Node]NodeKey) *html.Node {
 		root.AppendChild(&html.Node{Type: html.DoctypeNode, Data: "html"})
 	}
 	for c := d.root.firstChild; c != nil; c = c.nextSibling {
-		if hn := exportHTMLNodeLocked(c, keys); hn != nil {
-			root.AppendChild(hn)
-		}
+		appendExportedLocked(root, c, nil, keys)
 	}
 	return root
 }
@@ -372,9 +370,49 @@ func (d *Document) importHTMLNodeLocked(hn *html.Node, markScriptsInert bool) *N
 	}
 }
 
+func attrValLocked(n *Node, name string) string {
+	for _, a := range n.attrs {
+		if a.name == name {
+			return a.value
+		}
+	}
+	return ""
+}
+
 func exportHTMLNodeLocked(n *Node, keys map[*html.Node]NodeKey) *html.Node {
+	var tmp html.Node
+	appendExportedLocked(&tmp, n, nil, keys)
+	if tmp.FirstChild != nil {
+		child := tmp.FirstChild
+		tmp.RemoveChild(child)
+		return child
+	}
+	return nil
+}
+
+func appendExportedLocked(dst *html.Node, n, slotHost *Node, keys map[*html.Node]NodeKey) {
 	switch n.nodeType {
 	case ElementNode:
+		if n.tag == "slot" && slotHost != nil {
+			wantSlot := attrValLocked(n, "name")
+			matched := 0
+			for lc := slotHost.firstChild; lc != nil; lc = lc.nextSibling {
+				gotSlot := ""
+				if lc.nodeType == ElementNode {
+					gotSlot = attrValLocked(lc, "slot")
+				}
+				if gotSlot == wantSlot {
+					matched++
+					appendExportedLocked(dst, lc, nil, keys)
+				}
+			}
+			if matched == 0 {
+				for fc := n.firstChild; fc != nil; fc = fc.nextSibling {
+					appendExportedLocked(dst, fc, slotHost, keys)
+				}
+			}
+			return
+		}
 		hn := &html.Node{
 			Type:     html.ElementNode,
 			DataAtom: atom.Lookup([]byte(n.tag)),
@@ -389,18 +427,20 @@ func exportHTMLNodeLocked(n *Node, keys map[*html.Node]NodeKey) *html.Node {
 				hn.Attr[i] = html.Attribute{Key: a.name, Val: a.value}
 			}
 		}
-		for c := n.firstChild; c != nil; c = c.nextSibling {
-			if child := exportHTMLNodeLocked(c, keys); child != nil {
-				hn.AppendChild(child)
+		if n.shadowRoot != nil {
+			for sc := n.shadowRoot.firstChild; sc != nil; sc = sc.nextSibling {
+				appendExportedLocked(hn, sc, n, keys)
+			}
+		} else {
+			for c := n.firstChild; c != nil; c = c.nextSibling {
+				appendExportedLocked(hn, c, slotHost, keys)
 			}
 		}
-		return hn
+		dst.AppendChild(hn)
 	case TextNode:
-		return &html.Node{Type: html.TextNode, Data: n.data}
+		dst.AppendChild(&html.Node{Type: html.TextNode, Data: n.data})
 	case CommentNode:
-		return &html.Node{Type: html.CommentNode, Data: n.data}
-	default:
-		return nil
+		dst.AppendChild(&html.Node{Type: html.CommentNode, Data: n.data})
 	}
 }
 
@@ -445,7 +485,48 @@ type Node struct {
 	nextSibling *Node
 	attrs       []attr
 	inert       bool
+	shadowRoot  *Node
+	shadowHost  *Node
 	hostData    any
+}
+
+// AttachShadow creates and binds a ShadowRoot (DocumentFragmentNode) to an
+// ElementNode so flat-tree HTML snapshots render the shadow tree and <slot>
+// distribution.
+func (n *Node) AttachShadow() (*Node, error) {
+	if n == nil || n.nodeType != ElementNode {
+		return nil, errors.New("attachShadow requires an element")
+	}
+	n.owner.mu.Lock()
+	defer n.owner.mu.Unlock()
+	if n.shadowRoot != nil {
+		return nil, errors.New("shadow root already attached")
+	}
+	sr := n.owner.allocNodeLocked(DocumentFragmentNode, "", "")
+	sr.shadowHost = n
+	n.shadowRoot = sr
+	n.owner.revision++
+	return sr, nil
+}
+
+// ShadowRoot returns the node's attached ShadowRoot fragment, or nil.
+func (n *Node) ShadowRoot() *Node {
+	if n == nil {
+		return nil
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	return n.shadowRoot
+}
+
+// ShadowHost returns the host ElementNode if n is a ShadowRoot, or nil.
+func (n *Node) ShadowHost() *Node {
+	if n == nil {
+		return nil
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	return n.shadowHost
 }
 
 // HostData returns the wrapper cached by this document's script runtime.
@@ -501,13 +582,19 @@ func (n *Node) Inert() bool {
 	return n.inert
 }
 
-// Connected reports whether this node is currently attached to its owning Document's root tree.
+// Connected reports whether this node is currently attached to its owning
+// Document's root tree (including via a connected ShadowRoot host).
 func (n *Node) Connected() bool {
 	n.owner.mu.RLock()
 	defer n.owner.mu.RUnlock()
-	for cur := n; cur != nil; cur = cur.parent {
+	for cur := n; cur != nil; {
 		if cur == n.owner.root {
 			return true
+		}
+		if cur.parent != nil {
+			cur = cur.parent
+		} else {
+			cur = cur.shadowHost
 		}
 	}
 	return false

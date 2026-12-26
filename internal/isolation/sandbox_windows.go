@@ -139,8 +139,8 @@ func acquireAppContainerSID() (*windows.SID, error) {
 }
 
 // buildChildEnv builds a minimal environment for the sandboxed Windows child.
-// Parent secrets and PATH are never inherited; only SYSTEMROOT (required by the
-// Windows DLL loader), explicit sandbox limits, and cfg.ExtraEnv are passed.
+// Parent secrets and PATH are never inherited; only SYSTEMROOT and LOCALAPPDATA (needed
+// by the Windows loader and AppContainer initialization), explicit sandbox limits, and cfg.ExtraEnv are passed.
 func buildChildEnv(cfg SandboxConfig) []string {
 	env := []string{
 		"OWN_BROWSER_CHILD=1",
@@ -148,8 +148,10 @@ func buildChildEnv(cfg SandboxConfig) []string {
 		fmt.Sprintf("OWN_BROWSER_MEM_LIMIT=%d", cfg.MemoryBytes),
 		fmt.Sprintf("OWN_BROWSER_NOFILE_LIMIT=%d", cfg.MaxOpenFiles),
 	}
-	if sysRoot, ok := os.LookupEnv("SYSTEMROOT"); ok && sysRoot != "" {
-		env = append(env, "SYSTEMROOT="+sysRoot)
+	for _, key := range []string{"SYSTEMROOT", "LOCALAPPDATA"} {
+		if value := os.Getenv(key); value != "" {
+			env = append(env, key+"="+value)
+		}
 	}
 	env = append(env, cfg.ExtraEnv...)
 	return env

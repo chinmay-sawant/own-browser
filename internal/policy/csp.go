@@ -1,6 +1,9 @@
 package policy
 
 import (
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -107,8 +110,9 @@ func ParseCSP(header string) (*CSPPolicy, error) {
 			}
 			continue
 		}
+		hasFallback := hasEnforceableCSPFallback(sources)
 		for _, src := range sources {
-			if isUnsupportedCSPSource(src) {
+			if isUnsupportedCSPSource(src) && !hasFallback {
 				pol.Enforceable = false
 				if pol.UnsupportedReason == "" {
 					pol.UnsupportedReason = fmt.Sprintf("unsupported source expression %q in %s", src, name)
@@ -170,6 +174,101 @@ func (p *CSPPolicy) allowSingle(directive string, docURL, targetURL *url.URL, in
 	}
 
 	return sourcesAllowURL(sources, docURL, targetURL)
+}
+
+// AllowInlineScript checks whether an inline <script> element with the given
+// nonce attribute and text body is permitted under script-src (falling back to
+// default-src). It supports 'unsafe-inline', 'nonce-<value>', and
+// 'sha256-'/'sha384-'/'sha512-' hashes.
+func (p *CSPPolicy) AllowInlineScript(docURL *url.URL, nonce, body string) bool {
+	if p == nil {
+		return true
+	}
+	if !p.allowInlineScriptSingle(docURL, nonce, body) {
+		return false
+	}
+	for _, ep := range p.extra {
+		if !ep.AllowInlineScript(docURL, nonce, body) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *CSPPolicy) allowInlineScriptSingle(docURL *url.URL, nonce, body string) bool {
+	if !p.Enforceable {
+		return false
+	}
+	sources, ok := p.Directives[CSPDirectiveScriptSrc]
+	if !ok {
+		sources, ok = p.Directives["script-src-elem"]
+		if !ok {
+			sources, ok = p.Directives[CSPDirectiveDefaultSrc]
+			if !ok {
+				return true
+			}
+		}
+	}
+	if len(sources) == 0 {
+		return false
+	}
+	for _, s := range sources {
+		if strings.EqualFold(s, "'none'") {
+			return false
+		}
+	}
+	trimmedNonce := strings.TrimSpace(nonce)
+	for _, s := range sources {
+		if strings.EqualFold(s, "'unsafe-inline'") {
+			return true
+		}
+		if trimmedNonce != "" && matchCSPNonce(s, trimmedNonce) {
+			return true
+		}
+		if matchCSPHash(s, body) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchCSPNonce(expr, nonce string) bool {
+	if len(expr) < 9 || expr[0] != '\'' || expr[len(expr)-1] != '\'' {
+		return false
+	}
+	inner := expr[1 : len(expr)-1]
+	if len(inner) <= 6 || !strings.EqualFold(inner[:6], "nonce-") {
+		return false
+	}
+	return inner[6:] == nonce
+}
+
+func matchCSPHash(expr, body string) bool {
+	if len(expr) < 10 || expr[0] != '\'' || expr[len(expr)-1] != '\'' {
+		return false
+	}
+	inner := expr[1 : len(expr)-1]
+	dash := strings.IndexByte(inner, '-')
+	if dash <= 0 || dash == len(inner)-1 {
+		return false
+	}
+	alg := strings.ToLower(inner[:dash])
+	expected := inner[dash+1:]
+	var sum []byte
+	switch alg {
+	case "sha256":
+		h := sha256.Sum256([]byte(body))
+		sum = h[:]
+	case "sha384":
+		h := sha512.Sum384([]byte(body))
+		sum = h[:]
+	case "sha512":
+		h := sha512.Sum512([]byte(body))
+		sum = h[:]
+	default:
+		return false
+	}
+	return base64.StdEncoding.EncodeToString(sum) == expected
 }
 
 func sourcesAllowURL(sources []string, docURL, targetURL *url.URL) bool {
@@ -307,7 +406,19 @@ func isSupportedCSPDirective(name string) bool {
 		"worker-src",
 		"manifest-src",
 		"report-uri",
-		"report-to":
+		"report-to",
+		"require-trusted-types-for",
+		"trusted-types",
+		"block-all-mixed-content",
+		"script-src-elem",
+		"script-src-attr",
+		"style-src-elem",
+		"style-src-attr",
+		"navigate-to",
+		"prefetch-src",
+		"fenced-frame-src",
+		"plugin-types",
+		"disown-opener":
 		return true
 	default:
 		return false
@@ -317,12 +428,32 @@ func isSupportedCSPDirective(name string) bool {
 func isUnsupportedCSPSource(src string) bool {
 	lower := strings.ToLower(src)
 	if strings.HasPrefix(lower, "'nonce-") ||
-		strings.HasPrefix(lower, "'sha256-") ||
-		strings.HasPrefix(lower, "'sha384-") ||
-		strings.HasPrefix(lower, "'sha512-") ||
-		lower == "'strict-dynamic'" ||
-		lower == "'unsafe-eval'" ||
-		lower == "'wasm-unsafe-eval'" {
+		lower == "'strict-dynamic'" {
+		return true
+	}
+	return false
+}
+
+// hasEnforceableCSPFallback reports whether sources includes at least one
+// standard CSP1/CSP2 source expression (e.g., 'self', 'unsafe-inline', *,
+// scheme-source, or host-source) that can be enforced when 'strict-dynamic'
+// or 'nonce-' is paired with backwards-compatible fallbacks per CSP3 §6.7.1.1.
+func hasEnforceableCSPFallback(sources []string) bool {
+	for _, src := range sources {
+		lower := strings.ToLower(strings.TrimSpace(src))
+		if lower == "" || isUnsupportedCSPSource(lower) {
+			continue
+		}
+		if strings.HasPrefix(lower, "'") {
+			switch lower {
+			case "'self'", "'unsafe-inline'", "'none'":
+				return true
+			default:
+				// Hashes, 'unsafe-eval', 'wasm-unsafe-eval', 'report-sample', etc.
+				continue
+			}
+		}
+		// Wildcard, scheme-source, or host/origin-source.
 		return true
 	}
 	return false
@@ -331,13 +462,19 @@ func isUnsupportedCSPSource(src string) bool {
 func matchCSPSource(expr string, docURL, targetURL *url.URL) bool {
 	lower := strings.ToLower(strings.TrimSpace(expr))
 	switch lower {
-	case "'none'", "'unsafe-inline'":
+	case "'none'", "'unsafe-inline'", "'unsafe-eval'", "'wasm-unsafe-eval'", "'strict-dynamic'", "'unsafe-hashes'", "'report-sample'":
 		return false
 	case "'self'":
 		return sameOriginURL(docURL, targetURL)
 	case "*":
 		scheme := strings.ToLower(targetURL.Scheme)
 		return scheme == "http" || scheme == "https"
+	}
+	if strings.HasPrefix(lower, "'nonce-") ||
+		strings.HasPrefix(lower, "'sha256-") ||
+		strings.HasPrefix(lower, "'sha384-") ||
+		strings.HasPrefix(lower, "'sha512-") {
+		return false
 	}
 
 	// Scheme-source: e.g., "https:", "data:"

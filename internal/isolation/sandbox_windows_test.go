@@ -123,6 +123,7 @@ func TestIsAppContainerProcessAndFailClosedOutsideSandbox(t *testing.T) {
 
 func TestBuildChildEnvAndUTF16Encoding(t *testing.T) {
 	t.Setenv("OWN_BROWSER_WIN_SECRET", "super-secret-value")
+	t.Setenv("LOCALAPPDATA", `C:\Users\test\AppData\Local`)
 	t.Setenv("SYSTEMROOT", `C:\Windows`)
 
 	cfg := SandboxConfig{
@@ -150,6 +151,9 @@ func TestBuildChildEnvAndUTF16Encoding(t *testing.T) {
 	}
 	if envMap["SYSTEMROOT"] != `C:\Windows` {
 		t.Fatalf("expected SYSTEMROOT to be forwarded, got %q", envMap["SYSTEMROOT"])
+	}
+	if envMap["LOCALAPPDATA"] != `C:\Users\test\AppData\Local` {
+		t.Fatal("missing AppContainer LOCALAPPDATA")
 	}
 	if envMap["CUSTOM_KEY"] != "custom_val" {
 		t.Fatalf("expected ExtraEnv CUSTOM_KEY=custom_val, got %q", envMap["CUSTOM_KEY"])

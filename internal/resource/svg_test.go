@@ -81,3 +81,68 @@ func TestSVGGradientFillFallsBackToFirstStop(t *testing.T) {
 		t.Fatalf("gradient shape not painted: r=%x a=%x", r, a)
 	}
 }
+
+func TestRasterizeSVGAlphaMask(t *testing.T) {
+	// Mirrors Figma-exported icons such as go.dev's arrow-forward.svg.
+	svg := `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<mask id="mask0" mask-type="alpha" maskUnits="userSpaceOnUse" x="5" y="2" width="7" height="12">
+<path d="M5.06 12.3934L6 13.3334L11.3333 8.00002L6 2.66669L5.06 3.60669L9.44666 8.00002" fill="white"/>
+</mask>
+<g mask="url(#mask0)">
+<rect width="16" height="16" fill="#5F6368"/>
+</g>
+</svg>`
+
+	out, w, h, err := RasterizeSVG([]byte(svg), SVGRasterOptions{})
+	if err != nil {
+		t.Fatalf("RasterizeSVG: %v", err)
+	}
+	if w != 16 || h != 16 {
+		t.Fatalf("got %dx%d, want 16x16", w, h)
+	}
+	img, err := png.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("png.Decode: %v", err)
+	}
+	// Corner outside the chevron path must be transparent (not a solid grey square).
+	if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
+		t.Fatalf("corner (0,0) alpha = %d, want 0 (masked out)", a>>8)
+	}
+	if _, _, _, a := img.At(15, 15).RGBA(); a != 0 {
+		t.Fatalf("corner (15,15) alpha = %d, want 0 (masked out)", a>>8)
+	}
+	// Pixel on the chevron apex (10, 8) must be painted with #5F6368.
+	r, g, b, a := img.At(10, 8).RGBA()
+	if a == 0 {
+		t.Fatalf("chevron pixel (10,8) is transparent, want #5F6368")
+	}
+	if r>>8 == 0 || g>>8 == 0 || b>>8 == 0 {
+		t.Fatalf("chevron pixel (10,8) = (%d,%d,%d,%d), want grey", r>>8, g>>8, b>>8, a>>8)
+	}
+}
+
+func TestRasterizeSVGLuminanceMask(t *testing.T) {
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">
+		<mask id="m">
+			<rect x="0" y="0" width="10" height="20" fill="white"/>
+			<rect x="10" y="0" width="10" height="20" fill="black"/>
+		</mask>
+		<g mask="url(#m)">
+			<rect x="0" y="0" width="20" height="20" fill="#ff0000"/>
+		</g>
+	</svg>`
+	out, _, _, err := RasterizeSVG([]byte(svg), SVGRasterOptions{})
+	if err != nil {
+		t.Fatalf("RasterizeSVG: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("png.Decode: %v", err)
+	}
+	if r, _, _, a := img.At(5, 10).RGBA(); r>>8 != 0xff || a>>8 != 0xff {
+		t.Fatalf("white-masked pixel (5,10) = (%d,%d), want opaque red", r>>8, a>>8)
+	}
+	if _, _, _, a := img.At(15, 10).RGBA(); a != 0 {
+		t.Fatalf("black-masked pixel (15,10) alpha = %d, want 0", a>>8)
+	}
+}

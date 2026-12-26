@@ -23,11 +23,12 @@ import (
 )
 
 const (
-	maxRedirects = 10
-	maxHeader    = 64 << 10
-	maxBody      = 8 << 20 // OwnFrame's source limit, also enforced after UTF-8 conversion.
-	loadTimeout  = 30 * time.Second
-	userAgent    = "OwnBrowser/0.1 (+https://github.com/chinmay-sawant/own-browser)"
+	maxRedirects  = 10
+	maxHeader     = 64 << 10
+	maxBody       = 8 << 20 // OwnFrame's source limit, also enforced after UTF-8 conversion.
+	loadTimeout   = 30 * time.Second
+	userAgent     = "OwnBrowser/0.1 (+https://github.com/chinmay-sawant/own-browser)"
+	fontUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 OwnBrowser/0.1 (+https://github.com/chinmay-sawant/own-browser)"
 )
 
 // Errors may be shown directly in the shell. Never format a transport error

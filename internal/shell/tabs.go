@@ -26,6 +26,9 @@ type Tab struct {
 	assetGen    uint64
 	assetCancel context.CancelFunc
 	docAssets   *docAssets
+	videos      map[string]*videoSlot
+	videoOrder  []string
+	playback    *ytPlayback
 
 	scrollX     int
 	scrollY     int
@@ -69,6 +72,10 @@ func (t *Tab) close(page *ownframe.Page, prof *session.Profile) {
 	t.closed = true
 	t.disposeLive()
 	t.cancelAssets(page)
+	if t.playback != nil {
+		t.playback.surface.Close()
+	}
+	t.closeVideos(page)
 	t.history.Stop()
 	t.bodyHTML = ""
 	t.pageCSS = ""
@@ -130,6 +137,7 @@ func (h *browserHost) Tabs() []*Tab {
 // OpenNewTab creates a blank tab, makes it active, and focuses the address bar.
 func (h *browserHost) OpenNewTab(ctx context.Context) *Tab {
 	if h.Tab != nil {
+		h.pauseTabVideos(h.Tab)
 		h.saveTabUIState(h.Tab)
 		h.Tab.hidden = true
 	}
@@ -162,6 +170,7 @@ func (h *browserHost) SwitchToTab(ctx context.Context, tabID uint64) bool {
 		return true
 	}
 	if h.Tab != nil && !h.Tab.closed {
+		h.pauseTabVideos(h.Tab)
 		h.saveTabUIState(h.Tab)
 		h.Tab.hidden = true
 	}
@@ -288,6 +297,7 @@ func (h *browserHost) restoreTabUIState(ctx context.Context, tab *Tab) {
 		return
 	}
 	h.renderComposed(ctx)
+	h.restoreTabVideos(ctx, tab)
 	h.page.Form().SetFormValue("ob-address", tab.addressText)
 	for id, val := range tab.formValues {
 		h.page.Form().SetFormValue(id, val)

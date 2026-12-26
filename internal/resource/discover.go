@@ -123,7 +123,7 @@ func DiscoverHTMLWithViewport(source string, docURL *url.URL, viewportWidth int,
 					continue
 				}
 				attrs := readAttrs(z)
-				if !hasRelToken(attrs["rel"], "stylesheet") {
+				if !isStylesheetLink(attrs) {
 					continue
 				}
 				if media := strings.TrimSpace(attrs["media"]); media != "" && !EvalMediaQuery(media, viewportWidth, "light") {
@@ -250,6 +250,17 @@ func readAttrs(z *html.Tokenizer) map[string]string {
 			return attrs
 		}
 	}
+}
+
+func isStylesheetLink(attrs map[string]string) bool {
+	if hasRelToken(attrs["rel"], "stylesheet") {
+		return true
+	}
+	// Support the common async CSS pattern:
+	// <link rel="preload" as="style" onload="this.rel='stylesheet'">.
+	return hasRelToken(attrs["rel"], "preload") &&
+		strings.EqualFold(strings.TrimSpace(attrs["as"]), "style") &&
+		strings.Contains(strings.ToLower(attrs["onload"]), "stylesheet")
 }
 
 func hasRelToken(rel, target string) bool {

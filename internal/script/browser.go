@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	_ "embed"
+
 	"errors"
 	"fmt"
 	"strings"
@@ -38,14 +39,115 @@ func (r *Runtime) installBrowser(ctx context.Context) error {
 		"click":    r.nodeClick, "layout": r.layout, "viewport": r.viewport,
 		"classList": r.classList, "style": r.style,
 		"newObserver": r.newObserver, "flush": r.flushObservers,
-		"report":      r.reportException,
-		"parseURL":    parseURL,
-		"perfNow":     r.perfNow,
-		"timeOrigin":  float64(r.startTime.UnixNano()) / 1e6,
-		"randomBytes": jsRandomBytes,
-		"randomUUID":  jsRandomUUID,
+		"report":        r.reportException,
+		"parseURL":      parseURL,
+		"perfNow":       r.perfNow,
+		"timeOrigin":    float64(r.startTime.UnixNano()) / 1e6,
+		"randomBytes":   jsRandomBytes,
+		"randomUUID":    jsRandomUUID,
+		"mseOpen":       r.mseOpen,
+		"mseAppend":     r.mseAppend,
+		"mseEnd":        r.mseEnd,
+		"mediaSetSrc":   r.mediaSetSrc,
+		"mediaTime":     r.mediaTime,
+		"mediaPlay":     r.mediaPlay,
+		"mediaPause":    r.mediaPause,
+		"mediaSeek":     r.mediaSeek,
+		"mediaSetMuted": r.mediaSetMuted,
+		"attachShadow":  r.nodeAttachShadow,
 	})
 	return err
+}
+
+func (r *Runtime) mseOpen(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if r.opts.MediaSink == nil || len(args) < 2 {
+		return ekuma.Undefined(), nil
+	}
+	r.opts.MediaSink.OpenMediaSource(args[0].String(), args[1].String())
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) mseAppend(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if r.opts.MediaSink == nil || len(args) < 2 {
+		return ekuma.Undefined(), nil
+	}
+	mimeType := ""
+	if len(args) >= 3 {
+		mimeType = args[2].String()
+	}
+	if len(args) < 4 || args[3].Int() < 0 || args[3].Int() > 64<<20 {
+		return nil, errors.New("invalid media buffer length")
+	}
+	raw := make([]byte, args[3].Int())
+	n := ekuma.CopyBytesToGo(raw, args[1])
+	return r.opts.MediaSink.AppendMediaBuffer(args[0].String(), mimeType, raw[:n]), nil
+}
+
+func (r *Runtime) mseEnd(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if r.opts.MediaSink == nil || len(args) < 1 {
+		return ekuma.Undefined(), nil
+	}
+	r.opts.MediaSink.EndMediaStream(args[0].String())
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) mediaSetSrc(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if r.opts.MediaSink == nil || len(args) < 2 {
+		return ekuma.Undefined(), nil
+	}
+	r.opts.MediaSink.SetMediaSrc(args[0].String(), args[1].String())
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) mediaTime(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if r.opts.MediaSink == nil || len(args) == 0 {
+		return nil, nil
+	}
+	return r.opts.MediaSink.MediaTime(args[0].String()), nil
+}
+
+func (r *Runtime) mediaPlay(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if r.opts.MediaSink == nil || len(args) < 1 {
+		return ekuma.Undefined(), nil
+	}
+	r.opts.MediaSink.PlayMedia(args[0].String())
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) mediaPause(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if r.opts.MediaSink == nil || len(args) < 1 {
+		return ekuma.Undefined(), nil
+	}
+	r.opts.MediaSink.PauseMedia(args[0].String())
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) mediaSeek(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if r.opts.MediaSink == nil || len(args) < 2 {
+		return ekuma.Undefined(), nil
+	}
+	r.opts.MediaSink.SeekMedia(args[0].String(), args[1].Float())
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) mediaSetMuted(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if r.opts.MediaSink == nil || len(args) < 2 {
+		return ekuma.Undefined(), nil
+	}
+	r.opts.MediaSink.SetMediaMuted(args[0].String(), args[1].Bool())
+	return ekuma.Undefined(), nil
+}
+
+func (r *Runtime) nodeAttachShadow(ctx context.Context, this ekuma.Value, _ []ekuma.Value) (any, error) {
+	n, err := requireThisNode(this)
+	if err != nil {
+		return nil, err
+	}
+	sr, err := n.AttachShadow()
+	if err != nil {
+		return nil, err
+	}
+	return r.wrapNode(ctx, sr)
 }
 
 func (r *Runtime) reportException(ctx context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {

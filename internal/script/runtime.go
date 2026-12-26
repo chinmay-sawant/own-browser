@@ -187,6 +187,19 @@ func truncateMessage(s string, maxBytes int) string {
 	return s[:cut] + marker
 }
 
+// MediaSink receives media playback controls and binary MSE chunks from JS.
+type MediaSink interface {
+	OpenMediaSource(videoID, mimeType string)
+	AppendMediaBuffer(videoID, mimeType string, data []byte) bool
+	EndMediaStream(videoID string)
+	SetMediaSrc(videoID, srcURL string)
+	MediaTime(videoID string) float64
+	PlayMedia(videoID string)
+	PauseMedia(videoID string)
+	SeekMedia(videoID string, seconds float64)
+	SetMediaMuted(videoID string, muted bool)
+}
+
 // Options configures a script Runtime.
 type Options struct {
 	Page           PageOptions
@@ -194,6 +207,7 @@ type Options struct {
 	MaxConsoleLogs int
 	MaxConsoleLen  int
 	OnDiagnostic   func(Diagnostic)
+	MediaSink      MediaSink
 	// Viewport and Layout return coordinates and sizes in CSS pixels.
 	Viewport func() (width, height, scrollX, scrollY float64)
 	Layout   func(context.Context, *document.Node) (Layout, error)
@@ -673,7 +687,7 @@ func (r *Runtime) RunClassicScripts(ctx context.Context, sourceURL string, scrip
 			record(Diagnostic{URL: sourceURL, Message: "only inline scripts at the end of the body are supported"})
 			continue
 		}
-		if !r.allowInlineScript(r.documentOriginURL()) {
+		if !r.allowInlineScript(r.documentOriginURL(), sc) {
 			record(formatDiagnostic(sourceURL, policy.ErrCSPBlocked))
 			continue
 		}

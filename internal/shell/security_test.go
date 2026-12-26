@@ -259,12 +259,12 @@ func TestSubmitFormBlockedByCSPFormAction(t *testing.T) {
 	}))
 
 	page, err := ownframe.NewWithOptions(ownframe.Config{
-		HTML:       h.composeHTML("", ""),
-		StaticHTML: true,
-		Width:      800,
-		Height:     600,
+		HTML:        h.composeHTML("", ""),
+		StaticHTML:  true,
+		Width:       800,
+		Height:      600,
 		RetainState: true,
-		Theme:      render.DefaultTheme,
+		Theme:       render.DefaultTheme,
 	})
 	if err != nil {
 		t.Fatalf("ownframe.NewWithOptions: %v", err)

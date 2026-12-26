@@ -131,3 +131,21 @@ func TestDiscoverHTMLSrcsetAndPicture(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverHTMLPreloadAsyncStylesheet(t *testing.T) {
+	doc := `<!doctype html>
+<head>
+  <link rel="preload" as="style" href="fonts.css" media="screen, print" onload="this.onload=null;this.rel='stylesheet'">
+  <link rel="preload" as="style" href="hint-only.css">
+  <link rel="preload" as="style" href="print-only.css" media="print" onload="this.rel='stylesheet'">
+  <link rel="preload" as="script" href="app.js" onload="this.rel='stylesheet'">
+</head>`
+
+	got := DiscoverHTMLWithViewport(doc, target(t, "https://a.test/index.html"), 1280, 1.0)
+	if len(got.Stylesheets) != 1 {
+		t.Fatalf("stylesheets = %+v, want 1 (fonts.css only)", got.Stylesheets)
+	}
+	if got.Stylesheets[0].URL.String() != "https://a.test/fonts.css" {
+		t.Fatalf("stylesheet[0] = %v, want https://a.test/fonts.css", got.Stylesheets[0].URL)
+	}
+}

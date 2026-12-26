@@ -164,11 +164,8 @@ func TestCorpusExecutionAndReport(t *testing.T) {
 	if rep.Total.Total != len(m.Selected) {
 		t.Fatalf("raw denominator total=%d, want %d", rep.Total.Total, len(m.Selected))
 	}
-	if rep.Total.Unsupported < 1 {
-		t.Fatalf("expected unsupported case (shadow DOM) in raw denominator, got %+v", rep.Total)
-	}
-	if rep.Total.Pass == rep.Total.Total {
-		t.Fatalf("expected unsupported APIs to lower compatibility percentage below 100%%, got %+v", rep.Total)
+	if rep.Total.Pass != rep.Total.Total {
+		t.Fatalf("expected all %d manifest cases (including shadow DOM attachShadow) to pass, got %+v", rep.Total.Total, rep.Total)
 	}
 	if rep.Total.Fail != 0 || rep.Total.Crash != 0 || rep.Total.Timeout != 0 || rep.Total.HarnessError != 0 {
 		t.Fatalf("unexpected failures/crashes/timeouts: %+v\nraw:\n%s", rep.Total, raw)

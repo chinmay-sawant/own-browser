@@ -1,7 +1,9 @@
 package resource
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"errors"
 	"fmt"
 	"mime"
@@ -13,7 +15,10 @@ import (
 	"github.com/chinmay-sawant/own-browser/internal/policy"
 )
 
-const maxScriptBody = 2 << 20
+// maxScriptBody caps individual JS script responses at 8 MiB (matching maxBody)
+// so large real-world player/SPA bundles (e.g. 3-5 MiB) can load while keeping
+// per-script memory bounded.
+const maxScriptBody = 8 << 20
 
 // Subresource security policy sentinel errors.
 var (
@@ -166,7 +171,11 @@ func (c *Client) NewBrokerRouter() *broker.ResourceRouter {
 			ctx = WithCredentials(ctx, policy.CredentialsSameOrigin)
 		}
 
-		req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
+		var bodyReader io.Reader
+		if reqBody := broker.RequestBodyFromContext(ctx); len(reqBody) > 0 {
+			bodyReader = bytes.NewReader(reqBody)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u.String(), bodyReader)
 		if err != nil {
 			return broker.RawNetworkResponse{}, ErrAddress
 		}

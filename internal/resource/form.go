@@ -21,6 +21,12 @@ func WithForm(ctx context.Context, body string, origin *url.URL) context.Context
 	return context.WithValue(ctx, formKey{}, formPost{body: body, origin: origin})
 }
 
+// IsFormPost reports whether a navigation carries a submitted form body.
+func IsFormPost(ctx context.Context) bool {
+	_, ok := ctx.Value(formKey{}).(formPost)
+	return ok
+}
+
 func pageRequest(ctx context.Context, u *url.URL) (*http.Request, error) {
 	method := http.MethodGet
 	var body io.Reader

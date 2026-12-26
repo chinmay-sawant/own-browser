@@ -164,7 +164,7 @@ func UpdateDocument(ctx context.Context, page *ownframe.Page, html string) error
 // back as an error.
 func Replace(ctx context.Context, page *ownframe.Page, html string) (err error) {
 	defer resource.Recover("page layout", &err)
-	return page.Load(ctx, html, ownframe.LoadOptions{
+	return page.Load(ctx, normalizeHTML(html), ownframe.LoadOptions{
 		StaticHTML:     true,
 		ReplaceCurrent: true,
 	})
