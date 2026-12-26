@@ -225,9 +225,6 @@ html { scroll-padding-top: 82px !important; scrollbar-width: auto !important; sc
   border-color: #58a6ff;
   color: #ffffff;
 }
-.ob-video-bar .yt-quality { margin: 0; gap: 4px; color: #e6edf3; font-size: 11px; }
-.ob-video-bar .yt-quality button { padding: 4px 7px; font-size: 11px; color: #e6edf3; background: rgba(255, 255, 255, 0.12); }
-.ob-video-bar .yt-quality button.selected { background: #ffffff; color: #111111; }
 .ob-video-time {
   padding-right: 12px;
   margin-left: auto;

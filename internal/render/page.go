@@ -10,20 +10,14 @@ import (
 
 // DefaultTheme is the baseline theme applied to OwnFrame pages.
 // Blinkless uses the light branch of light-dark(); matching default text to it
-// keeps pages legible. Neutralizing background-attachment: fixed and CSS mask
-// properties prevents isolated page styles (such as Wikipedia's PNG checkerboard
-// or Vector 2022 data-URI icon masks) from disqualifying the entire document
-// from OwnFrame's vector display-list path and falling back to the 64MP software
-// bitmap rasterizer.
+// keeps pages legible.
 const DefaultTheme = "html {color-scheme: only light !important; min-height: 100vh}\n" +
-	"*, *::before, *::after {background-attachment: scroll !important; mask: none !important; mask-image: none !important; -webkit-mask: none !important; -webkit-mask-image: none !important}\n" +
 	`:where(button:not([class^="ob-"])) {display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box}`
 
-// StrictReplayTheme strips additional CSS features that can force OwnFrame onto
-// the software bitmap rasterizer (unsupported filters, non-separable blend modes,
-// clip-path shapes, and large transformed layers).
+// StrictReplayTheme is the fallback for a page that would otherwise drop to the
+// software bitmap rasterizer: it strips the CSS features that force that.
 const StrictReplayTheme = DefaultTheme + "\n" +
-	"*, *::before, *::after {filter: none !important; mix-blend-mode: normal !important; clip-path: none !important; isolation: auto !important; transform: none !important}"
+	"*, *::before, *::after {background-attachment: scroll !important; mask: none !important; mask-image: none !important; -webkit-mask: none !important; -webkit-mask-image: none !important; filter: none !important; mix-blend-mode: normal !important; clip-path: none !important; isolation: auto !important; transform: none !important}"
 
 // New creates the initial desktop page and lays it out before the window opens.
 func New(ctx context.Context, source string) (*ownframe.Page, error) {
@@ -58,7 +52,9 @@ func NewSizeWithOptions(ctx context.Context, source string, width, height int, o
 		return page, nil
 	}
 	page, err := newPage(DefaultTheme)
-	if err != nil && strings.Contains(err.Error(), "bitmap:") {
+	// A page fails on the bitmap limit, or silently drops to the bitmap path
+	// and has no display list; both get the replay-safe theme.
+	if (err == nil && page.Probe().Display() == nil) || (err != nil && strings.Contains(err.Error(), "bitmap:")) {
 		if strictPage, strictErr := newPage(StrictReplayTheme); strictErr == nil {
 			return strictPage, nil
 		}

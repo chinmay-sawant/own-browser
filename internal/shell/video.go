@@ -2,9 +2,7 @@ package shell
 
 import (
 	"context"
-	"encoding/json"
 	"io"
-	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,20 +22,19 @@ const (
 )
 
 type videoSlot struct {
-	spec             navigation.VideoSpec
-	player           *media.Player
-	stream           *mseStreamFeed
-	audioStream      *mseStreamFeed
-	audioPlaying     func(bool)
-	audioSetMuted    func(bool)
-	audioClose       func()
-	duration, offset float64
-	sourceFPS        int
-	lastSeq          uint64
-	lastTimeText     string
-	lastToggleText   string
-	lastMuteText     string
-	controlsHidden   bool
+	spec           navigation.VideoSpec
+	player         *media.Player
+	stream         *mseStreamFeed
+	audioStream    *mseStreamFeed
+	audioPlaying   func(bool)
+	audioSetMuted  func(bool)
+	audioClose     func()
+	surface        media.Surface
+	lastSeq        uint64
+	lastTimeText   string
+	lastToggleText string
+	lastMuteText   string
+	controlsHidden bool
 }
 
 type mseStreamFeed struct {
@@ -123,7 +120,6 @@ func (s *tabMediaSink) OpenMediaSource(videoID, mimeType string) {
 	isAudio := strings.HasPrefix(strings.ToLower(strings.TrimSpace(mimeType)), "audio/")
 	slotID := s.resolveSlotID(videoID)
 	slot := s.tab.videos[slotID]
-	muted := s.tab.playback != nil && s.tab.playback.muted
 	if isAudio {
 		if slot == nil {
 			slot = &videoSlot{
@@ -141,13 +137,9 @@ func (s *tabMediaSink) OpenMediaSource(videoID, mimeType string) {
 			slot.audioClose()
 		}
 		aw, setMutedFn, setPlaying, closeFn, err := media.NewAudioStreamPlayer(media.Options{
-			Muted:        muted,
 			DisableAudio: s.host.opts.DisableAudio,
 		})
 		if err == nil {
-			if s.tab.playback != nil && s.tab.playback.paused {
-				setPlaying(false)
-			}
 			slot.audioStream = newMSEStreamFeed(aw)
 			slot.audioSetMuted = setMutedFn
 			slot.audioPlaying = setPlaying
@@ -169,54 +161,16 @@ func (s *tabMediaSink) OpenMediaSource(videoID, mimeType string) {
 			spec: navigation.VideoSpec{ID: slotID, Controls: true, Autoplay: true},
 		}
 	}
-	if entry, ok := s.tab.history.Current(); ok && isYouTubeHost(entry.URL) && entry.URL.Path == "/watch" {
-		slot.offset = float64(youTubeStart(entry.URL))
-		var pr struct {
-			VideoDetails  struct{ LengthSeconds string }
-			StreamingData struct{ AdaptiveFormats []struct{ Height, FPS int } }
-		}
-		if blob, ok := extractYouTubeJSON(entry.RawHTML, "ytInitialPlayerResponse"); ok && json.Unmarshal([]byte(blob), &pr) == nil {
-			if d, err := strconv.Atoi(pr.VideoDetails.LengthSeconds); err == nil && d > 0 {
-				slot.duration = float64(d)
-				if s.tab.playback == nil {
-					s.tab.playback = &ytPlayback{start: slot.offset, duration: slot.duration}
-					for _, f := range pr.StreamingData.AdaptiveFormats {
-						if f.Height == 720 {
-							s.tab.playback.quality = 720
-							break
-						}
-					}
-				}
-				slot.offset = s.tab.playback.start
-				for _, f := range pr.StreamingData.AdaptiveFormats {
-					if f.Height == s.tab.playback.quality {
-						slot.sourceFPS = max(slot.sourceFPS, f.FPS)
-					}
-				}
-			}
-		}
-	}
-	fps := videoFPS
-	if slot.sourceFPS > 0 {
-		fps = min(videoFPS, slot.sourceFPS)
-	}
 	player, w, err := media.NewStreamPlayer(media.Options{
-		RawFrames:    s.tab.playback != nil,
-		Muted:        muted,
+		RawFrames:    true,
 		MaxWidth:     videoMaxWidth,
-		FPS:          fps,
+		FPS:          videoFPS,
 		Autoplay:     true,
 		DisableAudio: s.host.opts.DisableAudio,
 		OnFrame:      s.host.wake,
 	})
 	if err != nil {
 		return
-	}
-	if s.tab.playback != nil && s.tab.playback.paused {
-		player.Pause()
-		if slot.audioPlaying != nil {
-			slot.audioPlaying(false)
-		}
 	}
 	slot.player = player
 	slot.stream = newMSEStreamFeed(w)
@@ -411,6 +365,7 @@ func (t *Tab) closeVideos(page *ownframe.Page) {
 			if slot.player != nil {
 				slot.player.Close()
 			}
+			slot.surface.Close()
 		}
 		if page != nil {
 			page.SetImage(id, nil)
@@ -466,10 +421,6 @@ func (h *browserHost) startTabVideos(tab *Tab, entry navigation.Entry) {
 }
 
 func (h *browserHost) closeTabVideos(tab *Tab) {
-	if tab != nil && tab.playback != nil {
-		tab.playback.surface.Close()
-		tab.playback = nil
-	}
 	if tab == nil {
 		return
 	}
@@ -508,8 +459,8 @@ func (h *browserHost) restoreTabVideos(ctx context.Context, tab *Tab) {
 		slot.lastMuteText = ""
 		slot.controlsHidden = false
 		snap := slot.snapshot()
-		if slot.stream != nil && tab.playback != nil {
-			h.page.SetImage(slot.spec.ID, tab.playback.surface.Present(slot.player))
+		if slot.stream != nil {
+			h.page.SetImage(slot.spec.ID, slot.surface.Present(slot.player))
 			slot.lastSeq = snap.FrameSeq
 			changed = true
 		} else if len(snap.Frame) > 0 {
@@ -527,13 +478,7 @@ func (h *browserHost) restoreTabVideos(ctx context.Context, tab *Tab) {
 }
 
 func (slot *videoSlot) snapshot() media.Snapshot {
-	snap := slot.player.Snapshot()
-	if slot.stream != nil {
-		snap.Duration = slot.duration
-		snap.CurrentTime += slot.offset
-		snap.BufferedUntil += slot.offset
-	}
-	return snap
+	return slot.player.Snapshot()
 }
 
 type videoDrag struct {
@@ -577,74 +522,12 @@ func (h *browserHost) endVideoDrag(ctx context.Context) error {
 	return nil
 }
 
+// seekVideo does nothing for a script-fed stream: only its page can fetch
+// the data at another position.
 func (h *browserHost) seekVideo(slot *videoSlot, seconds float64) {
 	if slot.stream == nil {
 		slot.player.Seek(seconds)
-		return
 	}
-	entry, ok := h.Tab.history.Current()
-	if !ok || !isYouTubeHost(entry.URL) || entry.URL.Path != "/watch" || slot.duration <= 0 {
-		return
-	}
-	quality := 0
-	if h.playback != nil {
-		quality = h.playback.quality
-	}
-	h.restartYouTube(slot, seconds, quality)
-}
-
-type ytPlayback struct {
-	surface         media.Surface
-	start, duration float64
-	quality         int
-	muted, paused   bool
-	request         uint64
-}
-
-func (h *browserHost) restartYouTube(slot *videoSlot, seconds float64, quality int) {
-	if h.live == nil || h.live.runtime.Disposed() || !isYouTubeHost(h.live.base) || h.live.base.Path != "/watch" {
-		return
-	}
-	snap := slot.snapshot()
-	seconds = math.Floor(max(0, min(seconds, snap.Duration-1)))
-	if h.playback == nil {
-		h.playback = &ytPlayback{}
-	}
-	h.playback.start, h.playback.duration, h.playback.quality = seconds, snap.Duration, quality
-	if h.playback.request == 0 {
-		h.playback.muted, h.playback.paused = snap.Muted, !snap.Playing
-	}
-	entry, ok := h.history.Current()
-	if !ok || entry.RawHTML == "" {
-		return
-	}
-	slot.player.Pause()
-	slot.syncAudio()
-	q := entry.URL.Query()
-	q.Set("t", strconv.Itoa(int(seconds))+"s")
-	entry.URL.RawQuery = q.Encode()
-	h.playback.request = h.load(h.Tab, entry.URL, false, true)
-	snap.CurrentTime = seconds
-	snap.FrameSeq = 0
-	snap.Height = 0
-	h.syncVideoControls(h.ctx, slot, snap)
-}
-
-// While a new stream attaches, keep the controls at the requested timestamp.
-func (p *ytPlayback) loadingControls(body string) string {
-	if p == nil || p.duration <= 0 {
-		return body
-	}
-	width := strconv.FormatFloat(min(100, 100*p.start/p.duration), 'f', 3, 64)
-	body = strings.Replace(body, `id="ob-video-progress-0"`, `id="ob-video-progress-0" style="width:`+width+`%"`, 1)
-	// Keep the buttons truthful until the replacement player reports its state.
-	if p.muted {
-		body = strings.Replace(body, `id="ob-video-mute-0" class="ob-video-btn">Mute<`, `id="ob-video-mute-0" class="ob-video-btn">Unmute<`, 1)
-	}
-	if !p.paused {
-		body = strings.Replace(body, `id="ob-video-toggle-0" class="ob-video-btn">▶<`, `id="ob-video-toggle-0" class="ob-video-btn">❚❚<`, 1)
-	}
-	return strings.Replace(body, `>0:00 / 0:00</span>`, `>Loading   `+media.FormatTime(p.start)+" / "+media.FormatTime(p.duration)+`</span>`, 1)
 }
 
 // forgetVideoControls runs whenever the page is composed: new markup has the
@@ -824,9 +707,6 @@ func (h *browserHost) handleVideoClick(ctx context.Context, id string) bool {
 	case "toggle":
 		slot.player.Toggle()
 		slot.syncAudio()
-		if h.playback != nil {
-			h.playback.paused = !slot.player.Snapshot().Playing
-		}
 	case "back":
 		h.seekVideo(slot, slot.snapshot().CurrentTime-10)
 		if slot.stream != nil {
@@ -839,9 +719,6 @@ func (h *browserHost) handleVideoClick(ctx context.Context, id string) bool {
 		}
 	case "mute":
 		slot.player.ToggleMute()
-		if h.playback != nil {
-			h.playback.muted = slot.player.Snapshot().Muted
-		}
 		if slot.audioSetMuted != nil {
 			slot.audioSetMuted(slot.player.Snapshot().Muted)
 		}
@@ -882,12 +759,12 @@ func (h *browserHost) tickVideos(ctx context.Context) bool {
 			continue
 		}
 		snap := slot.snapshot()
-		if (h.playback != nil && h.playback.request != 0) || (h.dragVideo != nil && h.dragVideo.slot == slot) {
+		if h.dragVideo != nil && h.dragVideo.slot == slot {
 			wantMore = true
 			continue
 		}
-		if snap.FrameSeq != slot.lastSeq && slot.stream != nil && h.playback != nil {
-			h.page.SetImage(slot.spec.ID, h.playback.surface.Present(slot.player))
+		if snap.FrameSeq != slot.lastSeq && slot.stream != nil {
+			h.page.SetImage(slot.spec.ID, slot.surface.Present(slot.player))
 			slot.lastSeq = snap.FrameSeq
 			changed = true
 		} else if snap.FrameSeq != slot.lastSeq && len(snap.Frame) > 0 {

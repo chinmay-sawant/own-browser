@@ -77,6 +77,7 @@ The desktop window follows the host display DPI scale through OwnFrame and Ebite
 Own Browser supports two profile modes in `internal/session`:
 
 - **Ephemeral mode (default in the desktop window)**: `cmd/own-browser` starts with `session.ProfileConfig{ID: 1, Ephemeral: true}`. Cookies, `localStorage`, `sessionStorage`, and bookmarks live strictly in memory with zero disk footprint. Closing the window wipes all state.
+- **Bookmarks bar**: the browser ships no bookmarks. At start the desktop window reads `own-browser/bookmarks.json` from the user config directory (`~/.config` on Linux, `%AppData%` on Windows), as `{"items":[{"id":"bm-1","title":"Example","url":"https://example.com/"}]}`. It never writes that file.
 - **Durable profile directory**: When opened with `Ephemeral: false` and an explicit directory path (such as a temporary or user-designated profile folder), the profile writes three JSON files atomically inside that directory:
   - `storage.json`: per-origin `localStorage` entries (default 1 MiB quota per origin)
   - `cookies.json`: persistent non-expired cookies (session cookies are never written to disk)

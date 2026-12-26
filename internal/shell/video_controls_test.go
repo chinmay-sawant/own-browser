@@ -3,7 +3,6 @@ package shell
 import (
 	"bytes"
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -52,34 +51,6 @@ func TestVideoControlsHideWhenIdle(t *testing.T) {
 	playing.Playing = false
 	if !sync() {
 		t.Fatal("controls missing while paused")
-	}
-}
-
-func TestVideoControlsKeepStateAndQuality(t *testing.T) {
-	var body bytes.Buffer
-	if err := html.Render(&body, buildVideoWidget(navigation.VideoSpec{ID: "ob-video-0", Controls: true})); err != nil {
-		t.Fatal(err)
-	}
-	loading := (&ytPlayback{duration: 100, start: 10, muted: true}).loadingControls(body.String())
-	for _, want := range []string{`>Unmute<`, `>❚❚<`} {
-		if !strings.Contains(loading, want) {
-			t.Errorf("loading controls lack %s", want)
-		}
-	}
-
-	root, err := html.Parse(strings.NewReader(body.String() + `<div class="yt-quality"><button id="yt-quality-720">720p</button></div>`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	moveQualityIntoPlayer(root)
-	var out bytes.Buffer
-	if err := html.Render(&out, root); err != nil {
-		t.Fatal(err)
-	}
-	got := out.String()
-	bar, quality, back := strings.Index(got, "ob-video-bar"), strings.Index(got, "yt-quality-720"), strings.Index(got, "ob-video-back-0")
-	if !(bar < quality && quality < back) {
-		t.Errorf("quality is not inside the player bar: %s", got)
 	}
 }
 

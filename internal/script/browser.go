@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	_ "embed"
+	"runtime"
 
 	"errors"
 	"fmt"
@@ -42,6 +43,7 @@ func (r *Runtime) installBrowser(ctx context.Context) error {
 		"report":        r.reportException,
 		"parseURL":      parseURL,
 		"perfNow":       r.perfNow,
+		"platform":      navigatorPlatform(runtime.GOOS),
 		"timeOrigin":    float64(r.startTime.UnixNano()) / 1e6,
 		"randomBytes":   jsRandomBytes,
 		"randomUUID":    jsRandomUUID,
@@ -57,6 +59,17 @@ func (r *Runtime) installBrowser(ctx context.Context) error {
 		"attachShadow":  r.nodeAttachShadow,
 	})
 	return err
+}
+
+// navigatorPlatform is the navigator.platform string browsers use for goos.
+func navigatorPlatform(goos string) string {
+	switch goos {
+	case "windows":
+		return "Win32"
+	case "darwin":
+		return "MacIntel"
+	}
+	return "Linux x86_64"
 }
 
 func (r *Runtime) mseOpen(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {

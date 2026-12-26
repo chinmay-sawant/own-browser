@@ -51,6 +51,7 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 	if !opts.DisableSandbox && opts.SandboxFactory == nil {
 		opts.SandboxFactory = renderer.CommandFactory()
 	}
+	bookmarks = loadBookmarks()
 	h := newBrowserHost(ctx, opts)
 	defer h.close()
 
@@ -242,9 +243,6 @@ func (h *browserHost) open(u *url.URL, embedded, reload bool) {
 	h.offer = nil
 	h.bookmarksOpen = false
 	tab := h.Tab
-	if tab.playback != nil {
-		tab.playback.request = 0
-	}
 	tab.blank = false
 	tab.message = ""
 	tab.addressText = u.String()
@@ -317,14 +315,6 @@ func (h *browserHost) onClick(ctx context.Context, box ownframe.Box) error {
 		// Any other click dismisses the list, then does its own job.
 		h.bookmarksOpen = false
 		defer h.syncChrome(ctx)
-	}
-	if raw, ok := strings.CutPrefix(box.ID, "yt-quality-"); ok && h.live != nil && isYouTubeHost(h.live.base) {
-		if slot := h.Tab.videos["ob-video-0"]; slot != nil && slot.player != nil {
-			if height, err := strconv.Atoi(raw); err == nil {
-				h.restartYouTube(slot, slot.snapshot().CurrentTime, height)
-			}
-		}
-		return nil
 	}
 	if strings.HasPrefix(box.ID, "ob-video-track-") && box.W > 0 {
 		x, _ := ebiten.CursorPosition()
@@ -687,26 +677,6 @@ func (h *browserHost) finish(ctx context.Context, res result) {
 	}
 	if tab == nil || !tab.history.Accepts(res.id) {
 		return
-	}
-	// Keep the current document, frame, and sidebar while refreshing the stream metadata.
-	if prefs := tab.playback; prefs != nil && prefs.request == res.id {
-		prefs.request = 0
-		current, ok := tab.history.Current()
-		if tab == h.Tab && ok && res.err == nil && isYouTubeHost(res.entry.URL) && res.entry.URL.Scheme == current.URL.Scheme && res.entry.URL.Host == current.URL.Host && res.entry.URL.Query().Get("v") == current.URL.Query().Get("v") {
-			old, ok1 := extractYouTubeJSON(current.RawHTML, "ytInitialPlayerResponse")
-			fresh, ok2 := extractYouTubeJSON(res.entry.RawHTML, "ytInitialPlayerResponse")
-			if ok1 && ok2 {
-				tab.history.Stop()
-				current.RawHTML = strings.Replace(current.RawHTML, old, fresh, 1)
-				h.disposeLive()
-				h.Tab.closeVideos(nil)
-				if err := h.startLive(ctx, current); err != nil {
-					h.message = err.Error()
-				}
-				h.scheduleFrame()
-				return
-			}
-		}
 	}
 	var download *resource.Download
 	if errors.As(res.err, &download) {
@@ -1081,17 +1051,6 @@ func splitHTMLBodyAndStyle(docHTML string, base *url.URL) (bodyHTML, cssText str
 	videoIdx := 0
 	var prepareBody func(*xhtml.Node)
 	prepareBody = func(n *xhtml.Node) {
-		// Keep the live player DOM intact for scripts. Only the native widget
-		// belongs in the rendered copy of YouTube's player container.
-		if n.Type == xhtml.ElementNode && (attrValue(n, "class") == "yt-player-host" || attrValue(n, "id") == "movie_player") && isYouTubeHost(base) {
-			if attrValue(n, "class") == "yt-player-host" || n.FirstChild != nil {
-				for n.FirstChild != nil {
-					n.RemoveChild(n.FirstChild)
-				}
-				n.AppendChild(&xhtml.Node{Type: xhtml.ElementNode, Data: "video"})
-				n.Attr = []xhtml.Attribute{{Key: "id", Val: "movie_player"}}
-			}
-		}
 		for c := n.FirstChild; c != nil; {
 			next := c.NextSibling
 			if c.Type == xhtml.ElementNode && (c.Data == "script" || c.Data == "style") {
@@ -1191,38 +1150,9 @@ func splitHTMLBodyAndStyle(docHTML string, base *url.URL) (bodyHTML, cssText str
 		}
 	}
 	prepareBody(bodyNode)
-	if isYouTubeHost(base) {
-		moveQualityIntoPlayer(bodyNode)
-	}
 	var out strings.Builder
 	for c := bodyNode.FirstChild; c != nil; c = c.NextSibling {
 		_ = xhtml.Render(&out, c)
 	}
 	return out.String(), css.String()
-}
-
-// moveQualityIntoPlayer puts the page's quality choices in the player's bar, so
-// they sit with the other controls. Buttons keep their ids and classes.
-func moveQualityIntoPlayer(root *xhtml.Node) {
-	var quality, time *xhtml.Node
-	var find func(*xhtml.Node)
-	find = func(n *xhtml.Node) {
-		switch attrValue(n, "class") {
-		case "yt-quality":
-			quality = n
-		case "ob-video-time":
-			if time == nil {
-				time = n
-			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			find(c)
-		}
-	}
-	find(root)
-	if quality == nil || time == nil {
-		return
-	}
-	quality.Parent.RemoveChild(quality)
-	time.Parent.InsertBefore(quality, time.NextSibling)
 }

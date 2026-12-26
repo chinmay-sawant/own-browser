@@ -96,17 +96,16 @@ func TestShellMSEEndToEnd(t *testing.T) {
 	navigateAndWait(t, h, "http://app.test/")
 
 	ctx := t.Context()
-	var frame []byte
+	var presented bool
 	var xhrOK bool
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		_ = h.onTick(ctx)
-		if h.Tab != nil && len(h.Tab.videos) > 0 {
+		if h.Tab != nil {
 			for _, slot := range h.Tab.videos {
 				if slot != nil && slot.player != nil {
-					if s := slot.player.Snapshot(); s.FrameSeq >= 3 && len(s.Frame) > 100 {
-						frame = s.Frame
-						break
+					if s := slot.player.Snapshot(); s.FrameSeq >= 3 && s.Width > 0 && slot.lastSeq > 0 {
+						presented = true
 					}
 				}
 			}
@@ -118,18 +117,18 @@ func TestShellMSEEndToEnd(t *testing.T) {
 				}
 			}
 		}
-		if len(frame) > 0 && xhrOK {
+		if presented && xhrOK {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	if len(frame) < 100 || frame[0] != 0xFF || frame[1] != 0xD8 {
+	if !presented {
 		var logs []string
 		if h.live != nil {
 			logs = h.live.runtime.Console().Entries()
 		}
-		t.Fatalf("expected decoded JPEG frame from fetch->ReadableStream->MSE pipeline, got len=%d (console=%v msg=%q)", len(frame), logs, h.message)
+		t.Fatalf("expected a decoded frame from fetch->ReadableStream->MSE pipeline on the page (console=%v msg=%q)", logs, h.message)
 	}
 	if got, err := h.live.runtime.Eval(ctx, "media-clock", "String(document.getElementById('v').currentTime > 0)"); err != nil || got != "true" {
 		t.Fatalf("JS clock did not advance with decoded frames: %s %v", got, err)

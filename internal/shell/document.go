@@ -57,12 +57,7 @@ func loadDocument(ctx context.Context, client loader, target *url.URL, embedded 
 	if err := ctx.Err(); err != nil {
 		return navigation.Entry{}, resource.Discovery{}, err
 	}
-	entry, disc, err = prepareDocument(resp, embedded, func() []ytVideoItem {
-		if resource.IsFormPost(ctx) || resp.Status != 200 {
-			return nil
-		}
-		return exploreYouTube(ctx, client)
-	})
+	entry, disc, err = prepareDocument(resp, embedded)
 	entry.Fixture = fixture
 	return entry, disc, err
 }
@@ -70,17 +65,10 @@ func loadDocument(ctx context.Context, client loader, target *url.URL, embedded 
 // Prepare a read-only document. The shell only handles link rectangles and
 // never dispatches page commands, file pickers or arbitrary host callbacks.
 func staticDocument(resp resource.Response, embedded bool) (navigation.Entry, resource.Discovery, error) {
-	return prepareDocument(resp, embedded, nil)
+	return prepareDocument(resp, embedded)
 }
 
-func prepareDocument(resp resource.Response, embedded bool, explore func() []ytVideoItem) (navigation.Entry, resource.Discovery, error) {
-	ytFallback := false
-	if !embedded {
-		if ytHTML, ok := renderYouTube(resp.URL, resp.Body, explore); ok {
-			resp.Body = ytHTML
-			ytFallback = true
-		}
-	}
+func prepareDocument(resp resource.Response, embedded bool) (navigation.Entry, resource.Discovery, error) {
 	disc := resource.DiscoverHTML(resp.Body, resp.URL)
 	doc, err := html.Parse(strings.NewReader(resp.Body))
 	if err != nil {
@@ -101,7 +89,7 @@ func prepareDocument(resp resource.Response, embedded bool, explore func() []ytV
 		CSP:      csp,
 		Security: security,
 	}
-	if !embedded && (!ytFallback || strings.Contains(resp.Body, "/s/player/")) {
+	if !embedded {
 		entry.RawHTML = resp.Body
 	}
 	if csp != nil && !csp.Allow(policy.CSPDirectiveStyleSrc, resp.URL, nil, true) {

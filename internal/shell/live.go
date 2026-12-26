@@ -79,10 +79,6 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 		if !ok {
 			return nil
 		}
-		if h.Tab.playback != nil && isYouTubeHost(entry.URL) && entry.URL.Path == "/watch" {
-			prefs := h.Tab.playback
-			source = strings.Replace(source, "/*ob-playback*/", fmt.Sprintf("window._obPrefs = {start:%d,quality:%d};", int(prefs.start), prefs.quality), 1)
-		}
 		doc, err := document.Parse(source)
 		if err != nil {
 			return err
@@ -99,9 +95,6 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 		}
 		p.view = render.NewLiveView(h.page, doc, func(source string) string {
 			body, css := splitHTMLBodyAndStyle(source, p.base)
-			if h.Tab != nil && len(h.Tab.videoOrder) == 0 {
-				body = h.Tab.playback.loadingControls(body)
-			}
 			return h.composeHTML(body, h.mergeExternalCSS(css))
 		})
 		if _, err := p.view.Sync(ctx); err != nil {
@@ -146,11 +139,8 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 					return script.Layout{}, err
 				}
 				box, ok := p.view.Box(node)
-				if !ok && isYouTubeHost(p.base) {
-					id, _ := node.GetAttribute("id")
-					if id == "movie_player" || node.Tag() == "video" {
-						box, ok = h.page.BoxByID("ob-video-img-0")
-					}
+				if !ok && node.Tag() == "video" {
+					box, ok = h.page.BoxByID("ob-video-img-0")
 				}
 				if !ok {
 					return script.Layout{}, nil

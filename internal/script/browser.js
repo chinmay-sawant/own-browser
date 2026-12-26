@@ -39,7 +39,7 @@
             userAgent: "OwnBrowser/0.1",
             language: "en-US",
             languages: Object.freeze(["en-US", "en"]),
-            platform: "Linux x86_64",
+            platform: host.platform,
             onLine: true,
             cookieEnabled: true
         })}

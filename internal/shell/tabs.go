@@ -28,7 +28,6 @@ type Tab struct {
 	docAssets   *docAssets
 	videos      map[string]*videoSlot
 	videoOrder  []string
-	playback    *ytPlayback
 
 	scrollX     int
 	scrollY     int
@@ -72,9 +71,6 @@ func (t *Tab) close(page *ownframe.Page, prof *session.Profile) {
 	t.closed = true
 	t.disposeLive()
 	t.cancelAssets(page)
-	if t.playback != nil {
-		t.playback.surface.Close()
-	}
 	t.closeVideos(page)
 	t.history.Stop()
 	t.bodyHTML = ""
