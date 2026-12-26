@@ -2669,9 +2669,14 @@
     });
     Object.defineProperty(doc, "location", {
         configurable: true,
-        get() { return locationObj; },
-        set(v) { locationObj.href = String(v); }
+        // A page runtime replaces window.location with the one that knows its
+        // address, so the document reads that rather than the fallback above.
+        get() { return globalThis.location; },
+        set(v) { globalThis.location = v; }
     });
+    for (const name of ["URL", "documentURI"]) {
+        Object.defineProperty(doc, name, { configurable: true, get() { return String(globalThis.location.href ?? globalThis.location); } });
+    }
 
     // In-memory document.cookie store (defaults to "" rather than undefined).
     const cookieJar = new Map();
