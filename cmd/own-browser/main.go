@@ -19,14 +19,13 @@ import (
 )
 
 func configureGC() {
-	// The soft limit only guards against runaway growth. Set it close to the
-	// live heap and the collector runs continuously, stalling the window.
-	// Respect explicit env overrides.
+	// Keep transient CSS/layout/image garbage bounded on large pages without
+	// thrashing GC. Respect explicit env overrides.
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(2 << 30)
+		debug.SetMemoryLimit(384 << 20)
 	}
 	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(100)
+		debug.SetGCPercent(50)
 	}
 }
 

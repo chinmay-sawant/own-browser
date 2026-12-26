@@ -752,8 +752,20 @@ flush:
 		// Redraw; coalesce aggressively while assets are still arriving.
 		debounce = max(debounce, 1500*time.Millisecond)
 	}
-	if debounce > 0 && d.inFlight > 0 && !d.lastFlush.IsZero() && now.Sub(d.lastFlush) < debounce {
-		return
+	if debounce > 0 && d.inFlight > 0 {
+		if d.lastFlush.IsZero() {
+			d.lastFlush = now
+			return
+		}
+		// Coalesce multiple stylesheet arrivals into a single full-DOM CSS
+		// cascade while external stylesheets are still in flight.
+		wait := debounce
+		if d.pendingReload && len(d.styleSlots) > 0 {
+			wait = max(wait, 1500*time.Millisecond)
+		}
+		if now.Sub(d.lastFlush) < wait {
+			return
+		}
 	}
 	needReload := d.pendingReload
 	needRedraw := d.pendingRedraw

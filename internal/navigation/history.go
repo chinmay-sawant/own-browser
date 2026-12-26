@@ -147,6 +147,13 @@ func (h *History) Commit(id uint64, entry Entry, previousScroll int) bool {
 	} else {
 		h.push(entry, previousScroll)
 	}
+	for i := range h.entries {
+		if i == h.index {
+			continue
+		}
+		h.entries[i].RawHTML = ""
+		h.entries[i].BaseHTML = ""
+	}
 	return true
 }
 

@@ -70,6 +70,9 @@ func (t *Tab) close(page *ownframe.Page, prof *session.Profile) {
 	t.disposeLive()
 	t.cancelAssets(page)
 	t.history.Stop()
+	t.bodyHTML = ""
+	t.pageCSS = ""
+	t.unshown = nil
 	if prof != nil && prof.Storage != nil {
 		prof.Storage.ClearSessionTab(prof.ID, t.ID)
 	}

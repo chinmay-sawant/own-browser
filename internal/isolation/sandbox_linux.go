@@ -121,6 +121,7 @@ func configureChildCmd(cmd *exec.Cmd, cfg SandboxConfig) {
 	// Strip environment completely so no parent credentials leak (P09.05).
 	env := []string{
 		"OWN_BROWSER_CHILD=1",
+		"GOMAXPROCS=2",
 		fmt.Sprintf("OWN_BROWSER_CPU_LIMIT=%d", cfg.CPUSeconds),
 		fmt.Sprintf("OWN_BROWSER_MEM_LIMIT=%d", cfg.MemoryBytes),
 		fmt.Sprintf("OWN_BROWSER_NOFILE_LIMIT=%d", cfg.MaxOpenFiles),
