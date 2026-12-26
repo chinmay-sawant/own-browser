@@ -26,13 +26,14 @@ import (
 
 // RunOptions matches own-code's desktop window and DevTools flags.
 type RunOptions struct {
-	DevTools       bool
-	Perf           bool
-	DebugAddr      string
-	MaxFPS         int
-	WindowControl  bool
-	SandboxFactory isolation.CommandFactory
-	DisableSandbox bool
+	DevTools             bool
+	Perf                 bool
+	DebugAddr            string
+	MaxFPS               int
+	WindowControl        bool
+	SandboxFactory       isolation.CommandFactory
+	DisableSandbox       bool
+	DisableRemoteScripts bool
 }
 
 // Run starts the desktop browser with default options.
@@ -318,6 +319,8 @@ func (h *browserHost) onClick(ctx context.Context, box ownframe.Box) error {
 		}
 	case "nav-go":
 		h.submit(h.page.Form().FormValue("ob-address"))
+	case "nav-stop-js":
+		h.StopScripts(ctx)
 	case "nav-dev":
 		h.page.Window().SetDevTools(!h.page.Window().DevTools())
 		h.syncChrome(ctx)
@@ -617,11 +620,9 @@ func (h *browserHost) showEntry(ctx context.Context, entry navigation.Entry, dis
 	h.addressText = entry.URL.String()
 	h.page.Form().SetFormValue("ob-address", h.addressText)
 
-	if entry.Embedded {
-		if err := h.startLive(ctx, entry); err != nil {
-			h.disposeLive()
-			h.message = err.Error()
-		}
+	if err := h.startLive(ctx, entry); err != nil {
+		h.disposeLive()
+		h.message = err.Error()
 	}
 	if h.live == nil {
 		h.bodyHTML, h.pageCSS = splitHTMLBodyAndStyle(entry.HTML, entry.Base)
@@ -893,6 +894,10 @@ func (h *browserHost) composeHTML(bodyHTML, pageCSS string) string {
 	b.WriteString(`<button id="ob-go" class="ob-go-btn" data-action="nav-go" type="button" title="Open address" aria-label="Go">` + svgGo + `</button>`)
 	b.WriteString(`</div>`)
 
+	if h.live != nil && !h.live.runtime.Disposed() {
+		b.WriteString(`<button id="ob-stop-js" class="ob-stop-js-btn" data-action="nav-stop-js" type="button" title="Stop running scripts" aria-label="Stop JS">Stop JS</button>`)
+	}
+
 	b.WriteString(`<button id="ob-dev" class="` + devClass + `" data-action="nav-dev" type="button" title="Toggle DevTools (F12)" aria-label="DevTools">` + svgDevTools + `</button>`)
 
 	if h.opts.WindowControl {
@@ -1109,6 +1114,16 @@ html, body { margin: 0; padding: 0; background: #ffffff; }
 #ob-chrome .ob-icon-btn.ob-off { color: #9ab0bf !important; }
 #ob-chrome .ob-icon-btn.ob-active { background: #155c73 !important; color: #ffffff !important; border-color: #155c73 !important; }
 #ob-chrome .ob-icon-btn.ob-stop { color: #a73620 !important; }
+#ob-chrome .ob-stop-js-btn {
+  flex: 0 0 auto !important;
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  height: 24px !important; padding: 0 8px !important; margin: 0 !important;
+  border: 1px solid #a73620 !important; border-radius: 5px !important;
+  background: #fbeae7 !important; color: #a73620 !important;
+  font-size: 11px !important; font-weight: 600 !important; line-height: 22px !important;
+  cursor: pointer !important; white-space: nowrap !important;
+}
+#ob-chrome .ob-stop-js-btn:hover { background: #a73620 !important; color: #ffffff !important; }
 #ob-addr-wrap {
   flex: 1 1 auto !important; min-width: 80px !important; overflow: hidden !important;
   display: flex !important; align-items: center !important;

@@ -27,6 +27,7 @@ func defaultTabSandboxConfig() isolation.SandboxConfig {
 type tabSandbox struct {
 	mu         sync.RWMutex
 	broker     *broker.Broker
+	router     *broker.ResourceRouter
 	supervisor *isolation.Supervisor
 	cfg        isolation.SandboxConfig
 	tabs       map[uint64]*isolation.ManagedTab
@@ -39,6 +40,7 @@ func newTabSandbox(factory isolation.CommandFactory, router *broker.ResourceRout
 	b := broker.New(router)
 	return &tabSandbox{
 		broker:     b,
+		router:     router,
 		supervisor: isolation.NewSupervisor(b, factory),
 		cfg:        cfg,
 		tabs:       make(map[uint64]*isolation.ManagedTab),
@@ -139,4 +141,21 @@ func (s *tabSandbox) managedTab(tabID uint64) *isolation.ManagedTab {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.tabs[tabID]
+}
+
+func (s *tabSandbox) activeSession(tabID uint64) (*broker.DocumentSession, *broker.ResourceRouter, bool) {
+	if s == nil || s.router == nil {
+		return nil, nil, false
+	}
+	s.mu.RLock()
+	mt := s.tabs[tabID]
+	s.mu.RUnlock()
+	if mt == nil {
+		return nil, nil, false
+	}
+	state, _, sess, _ := mt.Snapshot()
+	if state != isolation.TabStateRunning || sess == nil || !sess.Active {
+		return nil, nil, false
+	}
+	return sess, s.router, true
 }

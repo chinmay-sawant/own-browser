@@ -21,6 +21,7 @@ import (
 // Same-document traversal keeps the VM. Reload and document changes replace it.
 type livePage struct {
 	runtime             *script.Runtime
+	scriptCancel        context.CancelFunc
 	transport           http.RoundTripper
 	chromeDirty         bool
 	traversal           []int
@@ -40,11 +41,126 @@ func (h *browserHost) disposeLive() {
 	}
 }
 
-func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) error {
-	source := entry.Fixture.Source()
-	if source == "" || !entry.Embedded {
-		return nil
+// StopScripts cancels and disposes the active tab's script runtime while
+// keeping the current rendered page visible.
+func (h *browserHost) StopScripts(ctx context.Context) bool {
+	if h.live == nil || h.live.runtime.Disposed() {
+		return false
 	}
+	if h.live.view != nil {
+		h.bodyHTML, h.pageCSS = splitHTMLBodyAndStyle(h.live.view.Source(), h.live.base)
+	}
+	h.disposeLive()
+	h.message = "Scripts stopped"
+	h.syncChrome(ctx)
+	h.scheduleFrame()
+	return true
+}
+
+func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) error {
+	var source string
+	if entry.Embedded {
+		source = entry.Fixture.Source()
+		if source == "" {
+			return nil
+		}
+	} else {
+		if h.opts.DisableRemoteScripts || entry.RawHTML == "" || h.sandbox == nil || h.Tab == nil {
+			return nil
+		}
+		source = entry.RawHTML
+	}
+
+	var p *livePage
+	if !entry.Embedded {
+		sess, router, ok := h.sandbox.activeSession(h.Tab.ID)
+		if !ok {
+			return nil
+		}
+		doc, err := document.Parse(source)
+		if err != nil {
+			return err
+		}
+		scripts := script.ExtractScripts(doc)
+		if len(scripts) == 0 {
+			return nil
+		}
+		scriptCtx, scriptCancel := context.WithCancel(h.ctx)
+		p = &livePage{
+			scriptCancel: scriptCancel,
+			base:         entry.Base,
+			chromeDirty:  true,
+		}
+		p.view = render.NewLiveView(h.page, doc, func(source string) string {
+			body, css := splitHTMLBodyAndStyle(source, p.base)
+			return h.composeHTML(body, css)
+		})
+		if _, err := p.view.Sync(ctx); err != nil {
+			scriptCancel()
+			return err
+		}
+		p.width, p.height = h.page.Size()
+		p.x, p.y = h.page.Scroll().ScrollOffset()
+		localB, sessionB, getCookie, setCookie := h.storageForTab(h.Tab, entry.URL)
+		opts := script.Options{
+			Page: script.PageOptions{
+				URL:            entry.URL,
+				State:          entry.State,
+				Router:         router,
+				Session:        sess,
+				Wake:           h.wake,
+				LocalStorage:   localB,
+				SessionStorage: sessionB,
+				GetCookie:      getCookie,
+				SetCookie:      setCookie,
+				AllowOrigin:    h.allowOrigin,
+				ChangeState: func(target *url.URL, state string, replace bool) error {
+					if h.live != p || !h.history.ChangeState(target, state, replace, h.scrollY()) {
+						return resource.ErrDestination
+					}
+					p.base, p.chromeDirty = target, true
+					h.addressText = target.String()
+					h.page.Form().SetFormValue("ob-address", h.addressText)
+					return nil
+				},
+				Traverse: func(delta int) {
+					if delta != 0 {
+						p.traversal = append(p.traversal, delta)
+					}
+				},
+			},
+			ScriptTimeout: 5 * time.Second,
+			Viewport:      h.viewport,
+			Layout: func(ctx context.Context, node *document.Node) (script.Layout, error) {
+				if err := h.flushLive(ctx, p); err != nil {
+					return script.Layout{}, err
+				}
+				box, ok := p.view.Box(node)
+				if !ok {
+					return script.Layout{}, nil
+				}
+				_, _, x, y := h.viewport()
+				return script.Layout{X: box.X - x, Y: box.Y - y - contentTop, Width: box.W, Height: box.H, Style: p.view.Style(node)}, nil
+			},
+			OnDiagnostic: func(d script.Diagnostic) {
+				p.chromeDirty = true
+				if d.URL != "" && d.Line > 0 {
+					h.message = fmt.Sprintf("%s:%d %s", d.URL, d.Line, d.Message)
+				} else {
+					h.message = d.Message
+				}
+			},
+		}
+		p.runtime, err = script.NewRemoteRuntime(doc, loop.New(h.assetGen, nil), nil, &h.trust, opts)
+		if err != nil {
+			scriptCancel()
+			return err
+		}
+		h.live = p
+		p.runtime.StartDocument(scriptCtx, scripts)
+		return h.flushLive(ctx, p)
+	}
+
 	doc, err := document.Parse(source)
 	if err != nil {
 		return err
@@ -53,7 +169,13 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 	if len(scripts) == 0 {
 		return nil
 	}
-	p := &livePage{base: entry.Base, transport: h.fixtureTransport}
+	scriptCtx, scriptCancel := context.WithCancel(h.ctx)
+	p = &livePage{
+		scriptCancel: scriptCancel,
+		base:         entry.Base,
+		transport:    h.fixtureTransport,
+		chromeDirty:  true,
+	}
 	if p.transport == nil {
 		p.transport = entry.Fixture
 	}
@@ -62,6 +184,7 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 		return h.composeHTML(body, css)
 	})
 	if _, err := p.view.Sync(ctx); err != nil {
+		scriptCancel()
 		return err
 	}
 	p.width, p.height = h.page.Size()
@@ -109,10 +232,11 @@ func (h *browserHost) startLive(ctx context.Context, entry navigation.Entry) err
 	}
 	p.runtime, err = script.NewRuntime(entry.Fixture, doc, loop.New(h.assetGen, nil), nil, &h.trust, opts)
 	if err != nil {
+		scriptCancel()
 		return err
 	}
 	h.live = p
-	p.runtime.StartDocument(h.ctx, scripts)
+	p.runtime.StartDocument(scriptCtx, scripts)
 	return h.flushLive(ctx, p)
 }
 
@@ -365,13 +489,42 @@ func (h *browserHost) submitLive(ctx context.Context, p *livePage, form, button 
 	}
 	action, _ := form.GetAttribute("action")
 	target, err := navigation.Resolve(p.base, action)
-	if err != nil || !resource.FixtureURL(target) {
+	if err != nil {
 		h.message = "Form destination blocked"
 		h.syncChrome(ctx)
 		return nil
 	}
 	method, _ := form.GetAttribute("method")
 	data := form.EncodeForm(button)
+	if p.transport == nil {
+		current, ok := h.history.Current()
+		if ok && current.CSP != nil && !current.CSP.AllowFormAction(current.URL, target) {
+			h.message = "Form submission blocked by Content-Security-Policy"
+			h.syncChrome(ctx)
+			return nil
+		}
+		if ok && current.URL != nil && current.URL.Scheme == "https" && target.Scheme != "https" {
+			h.message = "blocked: this form would send your input without encryption"
+			h.syncChrome(ctx)
+			return nil
+		}
+		if ok {
+			h.initiator = current.URL
+		}
+		if strings.EqualFold(method, "post") {
+			h.post = &data
+		} else {
+			target.RawQuery = data
+		}
+		h.open(target, false, false)
+		h.initiator, h.post = nil, nil
+		return nil
+	}
+	if !resource.FixtureURL(target) {
+		h.message = "Form destination blocked"
+		h.syncChrome(ctx)
+		return nil
+	}
 	if !strings.EqualFold(method, "post") {
 		target.RawQuery = data
 		h.open(target, true, false)

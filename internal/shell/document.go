@@ -84,6 +84,9 @@ func staticDocument(resp resource.Response, embedded bool) (navigation.Entry, re
 		CSP:      csp,
 		Security: security,
 	}
+	if !embedded {
+		entry.RawHTML = resp.Body
+	}
 	if csp != nil && !csp.Allow(policy.CSPDirectiveStyleSrc, resp.URL, nil, true) {
 		disc.Stylesheets = slices.DeleteFunc(disc.Stylesheets, func(s resource.StyleSlotSpec) bool {
 			return s.Inline

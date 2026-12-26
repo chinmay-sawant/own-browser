@@ -13,6 +13,7 @@ type Entry struct {
 	URL, Base   *url.URL
 	Title, HTML string
 	BaseHTML    string
+	RawHTML     string
 	Scroll      int
 	Status      int
 	Embedded    bool

@@ -41,6 +41,9 @@ type Tab struct {
 
 func (t *Tab) disposeLive() {
 	if t.live != nil {
+		if t.live.scriptCancel != nil {
+			t.live.scriptCancel()
+		}
 		t.live.runtime.Dispose()
 		t.live = nil
 	}

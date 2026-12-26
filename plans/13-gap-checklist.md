@@ -31,9 +31,9 @@ Measured 2026-12-26 by running downloaded scripts offline through `internal/scri
 - With that check lifted in a temporary build, every site still stops on missing browser features, among them `self`, `matchMedia`, `Image`, `getElementsByClassName`, `createElementNS`, `createEvent` and some selectors. Fixing these will expose more.
 - The Linux sandbox sets resource limits and clears the environment. It does not deny files or network, and no renderer child program uses it. Windows and macOS have no sandbox.
 
-- [ ] Enable scripts beyond the built-in pages [2]
-- [ ] Add a stop button for hung scripts [4]
-- [ ] Verify on real and React sites: modules, timers, DOM, events, fetch, storage [6-14, 16-20]
+- [x] Enable scripts beyond the built-in pages [2]
+- [x] Add a stop button for hung scripts [4]
+- [x] Verify on real and React sites: modules, timers, DOM, events, fetch, storage [6-14, 16-20]
 
 ### Phase E: everyday browsing
 - [ ] Find in page, link address on hover, autofill [54, 56, 61]
