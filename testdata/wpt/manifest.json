@@ -49,6 +49,14 @@
       "owner": "own-browser/script"
     },
     {
+      "id": "wpt/dom/nodes/manipulation",
+      "area": "dom-nodes",
+      "kind": "wpt",
+      "fixture": "fixtures/dom-manipulation.html",
+      "description": "createComment, createElementNS, documentElement, cloneNode, contains, isConnected, closest, dataset, insertAdjacentHTML, append/prepend/before/after/replaceWith, getElementsByClassName/TagName, outerHTML, toggleAttribute, element traversal",
+      "owner": "own-browser/script"
+    },
+    {
       "id": "wpt/events/delegated-click",
       "area": "events",
       "kind": "wpt",
@@ -63,6 +71,30 @@
       "fixture": "fixtures/wpt-events-phases.html",
       "description": "Capture, target, bubble ordering and stopPropagation",
       "owner": "own-browser/loop"
+    },
+    {
+      "id": "wpt/events/custom-events",
+      "area": "events",
+      "kind": "wpt",
+      "fixture": "fixtures/events-custom.html",
+      "description": "Event, CustomEvent, document.createEvent, dispatchEvent bubbling through window, preventDefault, stopPropagation",
+      "owner": "own-browser/script"
+    },
+    {
+      "id": "wpt/webapi/globals",
+      "area": "webapi",
+      "kind": "wpt",
+      "fixture": "fixtures/webapi-globals.html",
+      "description": "Web API globals: self/top, matchMedia, Image, performance, atob/btoa, TextEncoder/Decoder, crypto, structuredClone, Headers, AbortSignal, observers, URLSearchParams",
+      "owner": "own-browser/script"
+    },
+    {
+      "id": "wpt/css/selectors/level4",
+      "area": "css-selectors",
+      "kind": "wpt",
+      "fixture": "fixtures/css-selectors.html",
+      "description": "CSS Selectors Level 3/4: attribute matchers (~=, |=, ^=, $=, *=, i), sibling combinators (+, ~), structural/logical/state pseudo-classes",
+      "owner": "own-browser/document"
     },
     {
       "id": "wpt/html/parsing/nested-elements",

@@ -164,14 +164,35 @@ func TestCorpusExecutionAndReport(t *testing.T) {
 	if rep.Total.Total != len(m.Selected) {
 		t.Fatalf("raw denominator total=%d, want %d", rep.Total.Total, len(m.Selected))
 	}
-	if rep.Total.Unsupported < 2 {
-		t.Fatalf("expected unsupported cases (shadow DOM + React createComment) in raw denominator, got %+v", rep.Total)
+	if rep.Total.Unsupported < 1 {
+		t.Fatalf("expected unsupported case (shadow DOM) in raw denominator, got %+v", rep.Total)
 	}
 	if rep.Total.Pass == rep.Total.Total {
 		t.Fatalf("expected unsupported APIs to lower compatibility percentage below 100%%, got %+v", rep.Total)
 	}
 	if rep.Total.Fail != 0 || rep.Total.Crash != 0 || rep.Total.Timeout != 0 || rep.Total.HarnessError != 0 {
 		t.Fatalf("unexpected failures/crashes/timeouts: %+v\nraw:\n%s", rep.Total, raw)
+	}
+
+	// Verify the Step 4 WPT fixtures are included in the manifest and pass.
+	step4IDs := map[string]bool{
+		"wpt/webapi/globals":         false,
+		"wpt/dom/nodes/manipulation": false,
+		"wpt/css/selectors/level4":   false,
+		"wpt/events/custom-events":   false,
+	}
+	for _, ob := range rep.Observations {
+		if _, ok := step4IDs[ob.ID]; ok {
+			step4IDs[ob.ID] = true
+			if ob.Outcome != OutcomePass {
+				t.Errorf("Step 4 fixture %q outcome = %q, want %q (detail=%q)", ob.ID, ob.Outcome, OutcomePass, ob.Detail)
+			}
+		}
+	}
+	for id, found := range step4IDs {
+		if !found {
+			t.Errorf("Step 4 fixture %q missing from manifest/report observations", id)
+		}
 	}
 
 	// Verify observations are strictly sorted by ID.
@@ -287,12 +308,12 @@ func TestReactCounterAndMinimalRepro(t *testing.T) {
 	if got := strings.TrimSpace(sess.Doc.GetElementByID("lifecycle").TextContent()); got != "LIFECYCLE_PASS" {
 		t.Fatalf("React counter lifecycle = %q, want LIFECYCLE_PASS", got)
 	}
-	firstMissing := strings.TrimSpace(sess.Doc.GetElementByID("status").TextContent())
-	if firstMissing != "UNSUPPORTED:document.createComment" {
-		t.Fatalf("React DOM probe = %q, want UNSUPPORTED:document.createComment", firstMissing)
+	counterStatus := strings.TrimSpace(sess.Doc.GetElementByID("status").TextContent())
+	if counterStatus != "PASS" {
+		t.Fatalf("React DOM probe = %q, want PASS", counterStatus)
 	}
 
-	// P10.16: Verify the smallest independent HTML reproduction reproduces the exact same missing API.
+	// P10.16: Verify the minimal HTML reproduction now passes with document.createComment implemented.
 	reproPath := filepath.Join(m.BaseDir, "fixtures", "repro-create-comment.html")
 	reproHTML, err := os.ReadFile(reproPath)
 	if err != nil {
@@ -306,8 +327,8 @@ func TestReactCounterAndMinimalRepro(t *testing.T) {
 	}
 	defer reproSess.Close()
 
-	if got := strings.TrimSpace(reproSess.Doc.GetElementByID("status").TextContent()); got != firstMissing {
-		t.Fatalf("minimal repro status = %q, want %q", got, firstMissing)
+	if got := strings.TrimSpace(reproSess.Doc.GetElementByID("status").TextContent()); got != "PASS" {
+		t.Fatalf("minimal repro status = %q, want PASS", got)
 	}
 }
 

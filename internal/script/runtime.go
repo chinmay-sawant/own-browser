@@ -2,6 +2,7 @@ package script
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -236,6 +237,9 @@ type Runtime struct {
 	window            eventTarget
 	nextListenerSweep uint64
 	nextListenerID    uint64
+	jsEvents          map[*loop.Event]ekuma.Value
+	currentScript     *document.Node
+	startTime         time.Time
 
 	activeCtx context.Context
 	disposed  atomic.Bool
@@ -306,6 +310,7 @@ func newRuntime(
 		console:           NewConsoleLog(opts.MaxConsoleLogs, opts.MaxConsoleLen),
 		opts:              opts,
 		nextListenerSweep: 256,
+		startTime:         time.Now(),
 		activeCtx:         context.Background(),
 		observers:         make(map[*document.MutationObserver]struct{}),
 	}
@@ -364,6 +369,8 @@ func (r *Runtime) Dispose() {
 	}
 	r.doc.ClearHostData()
 	r.window = eventTarget{}
+	r.jsEvents = nil
+	r.currentScript = nil
 	r.objectCreate = ekuma.Value{}
 	r.nodeProto = ekuma.Value{}
 	r.queueObserverFlush = ekuma.Value{}
@@ -373,21 +380,34 @@ func (r *Runtime) Dispose() {
 func (r *Runtime) installGlobals(ctx context.Context) error {
 	global := r.vm.Global()
 
-	// Install console.log.
-	consoleObj := r.vm.ValueOf(map[string]any{
-		"log": ekuma.Func(func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
-			if r.Disposed() {
-				return ekuma.Undefined(), nil
-			}
-			parts := make([]string, len(args))
-			for i, a := range args {
-				parts[i] = formatJSValue(a)
-			}
-			r.console.Append(strings.Join(parts, " "))
+	// Install console methods.
+	consoleFn := ekuma.Func(func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (any, error) {
+		if r.Disposed() {
 			return ekuma.Undefined(), nil
-		}),
+		}
+		parts := make([]string, len(args))
+		for i, a := range args {
+			parts[i] = formatJSValue(a)
+		}
+		r.console.Append(strings.Join(parts, " "))
+		return ekuma.Undefined(), nil
+	})
+	consoleObj := r.vm.ValueOf(map[string]any{
+		"log":   consoleFn,
+		"warn":  consoleFn,
+		"error": consoleFn,
+		"info":  consoleFn,
+		"debug": consoleFn,
 	})
 	if err := global.Set(ctx, "console", consoleObj); err != nil {
+		return err
+	}
+
+	// Install base64 helpers (atob / btoa).
+	if err := global.Set(ctx, "btoa", r.vm.FuncOf("btoa", jsBtoa)); err != nil {
+		return err
+	}
+	if err := global.Set(ctx, "atob", r.vm.FuncOf("atob", jsAtob)); err != nil {
 		return err
 	}
 
@@ -657,7 +677,9 @@ func (r *Runtime) RunClassicScripts(ctx context.Context, sourceURL string, scrip
 			record(formatDiagnostic(sourceURL, policy.ErrCSPBlocked))
 			continue
 		}
+		r.currentScript = sc.node
 		_, err := r.Eval(ctx, sourceURL, sc.Body)
+		r.currentScript = nil
 		if err != nil {
 			record(formatDiagnostic(sourceURL, err))
 			if r.Disposed() {
@@ -817,4 +839,54 @@ func exceptionLine(sourceURL, stack string) int {
 		}
 	}
 	return 0
+}
+
+func jsBtoa(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if len(args) < 1 {
+		return nil, errors.New("btoa requires 1 argument")
+	}
+	s := formatJSValue(args[0])
+	buf := make([]byte, 0, len(s))
+	for _, r := range s {
+		if r > 0xFF {
+			return nil, errors.New("InvalidCharacterError: string contains characters outside the Latin1 range")
+		}
+		buf = append(buf, byte(r))
+	}
+	return base64.StdEncoding.EncodeToString(buf), nil
+}
+
+func jsAtob(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if len(args) < 1 {
+		return nil, errors.New("atob requires 1 argument")
+	}
+	raw := formatJSValue(args[0])
+	var cleaned strings.Builder
+	cleaned.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case ' ', '\t', '\n', '\f', '\r':
+			continue
+		default:
+			cleaned.WriteByte(raw[i])
+		}
+	}
+	s := cleaned.String()
+	switch len(s) % 4 {
+	case 1:
+		return nil, errors.New("InvalidCharacterError: invalid base64 string")
+	case 2:
+		s += "=="
+	case 3:
+		s += "="
+	}
+	decoded, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return nil, errors.New("InvalidCharacterError: invalid base64 string")
+	}
+	runes := make([]rune, len(decoded))
+	for i, b := range decoded {
+		runes[i] = rune(b)
+	}
+	return string(runes), nil
 }

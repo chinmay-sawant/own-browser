@@ -1,51 +1,8 @@
 ((node, host) => {
-    const encode = s => encodeURIComponent(s).replace(/%20/g, "+").replace(/[!'()~]/g, c =>
-        "%" + c.charCodeAt(0).toString(16).toUpperCase());
-    const decode = s => decodeURIComponent(s.replace(/\+/g, " "));
-    class Params {
-        constructor(init = "") {
-            this.pairs = [];
-            if (typeof init === "string") {
-                for (const field of init.replace(/^\?/, "").split("&")) {
-                    if (!field) continue;
-                    const [key, ...rest] = field.split("=");
-                    this.append(decode(key), decode(rest.join("=")));
-                }
-            } else {
-                for (const [key, value] of init[Symbol.iterator] ? init : Object.entries(init))
-                    this.append(key, value);
-            }
-        }
-        append(k, v) { this.pairs.push([String(k), String(v)]); }
-        get(k) { return this.pairs.find(([key]) => key === String(k))?.[1] ?? null; }
-        getAll(k) { return this.pairs.filter(([key]) => key === String(k)).map(p => p[1]); }
-        has(k) { return this.get(k) !== null; }
-        delete(k) { this.pairs = this.pairs.filter(([key]) => key !== String(k)); }
-        set(k,v) {
-            const index = this.pairs.findIndex(([key]) => key === String(k));
-            this.delete(k);
-            this.pairs.splice(index < 0 ? this.pairs.length : index, 0, [String(k),String(v)]);
-        }
-        entries() { return this.pairs[Symbol.iterator](); }
-        [Symbol.iterator]() { return this.entries(); }
-        toString() { return this.pairs.map(([k,v]) => encode(k) + "=" + encode(v)).join("&"); }
-    }
-    window.URLSearchParams = Params;
-    window.URL = class URL {
-        constructor(input, base) {
-            const {href, search, ...parts} = host.parse(String(input), base === undefined ? "" : String(base));
-            Object.assign(this, parts);
-            this.searchParams = new Params(search);
-        }
-        get search() { const query = this.searchParams.toString(); return query ? "?" + query : ""; }
-        get href() { return this.origin + this.pathname + this.search + this.hash; }
-        toString() { return this.href; }
-    };
     const state = () => JSON.parse(host.state() || "null");
     const update = (data, url, replace) =>
         host.change(url == null ? host.location() : String(url), JSON.stringify(data ?? null), replace);
     Object.defineProperties(window, {
-        navigator: {value: Object.freeze({userAgent:"OwnBrowser/0.1", language:"en-US"})},
         location: {get: () => Object.freeze({...host.parse(host.location()), toString:host.location})},
         history: {value: Object.freeze({
             get state() { return state(); },
@@ -72,7 +29,7 @@
         get() { return host.getCookie(); },
         set(value) { host.setCookie(String(value)); }
     });
-    window.FormData = class FormData extends Params {
+    window.FormData = class FormData extends window.URLSearchParams {
         constructor(form, submitter) { super(form === undefined ? [] : host.fields(form, submitter)); }
     };
     Object.defineProperties(node, {
@@ -91,38 +48,6 @@
     }
 
     const abortError = () => Object.assign(new Error("Request aborted"), {name:"AbortError"});
-    class Signal {
-        aborted = false;
-        listeners = new Set();
-        addEventListener(name, fn) { if (name === "abort") this.listeners.add(fn); }
-        removeEventListener(name, fn) { if (name === "abort") this.listeners.delete(fn); }
-    }
-    window.AbortController = class AbortController {
-        signal = new Signal();
-        abort() {
-            const s = this.signal;
-            if (s.aborted) return;
-            s.aborted = true;
-            for (const fn of s.listeners) fn();
-            s.listeners.clear();
-        }
-    };
-    class Response {
-        constructor(data) {
-            this.url = data.url;
-            this.status = data.status;
-            this.ok = this.status >= 200 && this.status < 300;
-            this.headers = {get: name => data.headers[String(name).toLowerCase()] ?? null};
-            let used = false;
-            Object.defineProperty(this, "bodyUsed", {get: () => used});
-            this.text = async () => {
-                if (used) throw TypeError("body already consumed");
-                used = true;
-                return data.body;
-            };
-        }
-        async json() { return JSON.parse(await this.text()); }
-    }
     window.fetch = (url, options = {}) => new Promise((resolve, reject) => {
         const {signal} = options;
         if (signal?.aborted) return reject(abortError());
@@ -130,7 +55,7 @@
             String(options.body ?? ""), (error, data) => {
                 signal?.removeEventListener("abort", abort);
                 if (error) reject(TypeError(error));
-                else resolve(new Response(data));
+                else resolve(new window.Response(data.body, {status: data.status, headers: data.headers, url: data.url}));
             });
         function abort() { host.abort(id); reject(abortError()); }
         signal?.addEventListener("abort", abort);

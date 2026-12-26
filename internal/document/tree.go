@@ -22,6 +22,24 @@ var (
 	ErrInvalidToken        = errors.New("document: invalid classList token")
 	ErrInvalidSelector     = errors.New("document: invalid CSS selector")
 	ErrUnsupportedMutation = errors.New("document: node type does not support this operation")
+	ErrInvalidPosition     = errors.New("document: invalid insertAdjacent position")
+)
+
+// Standard DOM namespaces.
+const (
+	HTMLNamespace   = "http://www.w3.org/1999/xhtml"
+	SVGNamespace    = "http://www.w3.org/2000/svg"
+	MathMLNamespace = "http://www.w3.org/1998/Math/MathML"
+)
+
+// Document position bitmask constants returned by Node.CompareDocumentPosition.
+const (
+	DocumentPositionDisconnected           uint16 = 0x01
+	DocumentPositionPreceding              uint16 = 0x02
+	DocumentPositionFollowing              uint16 = 0x04
+	DocumentPositionContains               uint16 = 0x08
+	DocumentPositionContainedBy            uint16 = 0x10
+	DocumentPositionImplementationSpecific uint16 = 0x20
 )
 
 var nextDocumentID atomic.Uint64
@@ -133,6 +151,18 @@ func (d *Document) Root() *Node {
 	return d.root
 }
 
+// DocumentElement returns the first ElementNode child of the document root, or nil.
+func (d *Document) DocumentElement() *Node {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for c := d.root.firstChild; c != nil; c = c.nextSibling {
+		if c.nodeType == ElementNode {
+			return c
+		}
+	}
+	return nil
+}
+
 // Head returns the first <head> element in the document tree, or nil.
 func (d *Document) Head() *Node {
 	d.mu.RLock()
@@ -159,11 +189,27 @@ func (d *Document) NodeByKey(k NodeKey) (*Node, bool) {
 	return n, n != nil
 }
 
-// CreateElement creates a detached ElementNode owned by this Document.
+// CreateElement creates a detached HTML ElementNode owned by this Document.
 func (d *Document) CreateElement(tag string) *Node {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.allocNodeLocked(ElementNode, strings.ToLower(tag), "")
+	n := d.allocNodeLocked(ElementNode, strings.ToLower(tag), "")
+	n.namespace = HTMLNamespace
+	return n
+}
+
+// CreateElementNS creates a detached ElementNode with the given namespace URI.
+// Tag name is lowercased only for the HTML namespace or empty namespace,
+// preserving case for SVG, MathML, and other namespaces.
+func (d *Document) CreateElementNS(ns, tag string) *Node {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if ns == HTMLNamespace || ns == "" {
+		tag = strings.ToLower(tag)
+	}
+	n := d.allocNodeLocked(ElementNode, tag, "")
+	n.namespace = ns
+	return n
 }
 
 // CreateTextNode creates a detached TextNode owned by this Document.
@@ -207,6 +253,21 @@ func (d *Document) QuerySelector(selector string) (*Node, error) {
 // document matching selector in tree order.
 func (d *Document) QuerySelectorAll(selector string) ([]*Node, error) {
 	return QuerySelectorAll(d.root, selector)
+}
+
+// GetElementsByTagName returns all descendant elements of the document matching tag.
+func (d *Document) GetElementsByTagName(tag string) []*Node {
+	return d.root.GetElementsByTagName(tag)
+}
+
+// GetElementsByClassName returns all descendant elements of the document having all given classes.
+func (d *Document) GetElementsByClassName(names string) []*Node {
+	return d.root.GetElementsByClassName(names)
+}
+
+// GetElementsByName returns all descendant elements of the document whose name attribute equals name.
+func (d *Document) GetElementsByName(name string) []*Node {
+	return d.root.GetElementsByName(name)
 }
 
 // SerializeHTML renders the authoritative document tree to literal HTML.
@@ -268,9 +329,22 @@ func (d *Document) allocNodeLocked(typ NodeType, tag, data string) *Node {
 func (d *Document) importHTMLNodeLocked(hn *html.Node, markScriptsInert bool) *Node {
 	switch hn.Type {
 	case html.ElementNode:
-		tag := strings.ToLower(hn.Data)
+		var ns string
+		tag := hn.Data
+		switch hn.Namespace {
+		case "":
+			ns = HTMLNamespace
+			tag = strings.ToLower(tag)
+		case "svg":
+			ns = SVGNamespace
+		case "math":
+			ns = MathMLNamespace
+		default:
+			ns = hn.Namespace
+		}
 		n := d.allocNodeLocked(ElementNode, tag, "")
-		if markScriptsInert && tag == "script" {
+		n.namespace = ns
+		if markScriptsInert && ns == HTMLNamespace && tag == "script" {
 			n.inert = true
 		}
 		if len(hn.Attr) > 0 {
@@ -361,6 +435,7 @@ type Node struct {
 	key         NodeKey
 	nodeType    NodeType
 	tag         string
+	namespace   string
 	data        string
 	owner       *Document
 	parent      *Node
@@ -405,8 +480,16 @@ func (n *Node) Key() NodeKey { return n.key }
 // Type returns the node's immutable NodeType.
 func (n *Node) Type() NodeType { return n.nodeType }
 
-// Tag returns the lowercase tag name for ElementNode, or "" for other node types.
+// Tag returns the tag name for ElementNode, or "" for other node types.
 func (n *Node) Tag() string { return n.tag }
+
+// NamespaceURI returns the namespace URI for ElementNode, or "" for other node types.
+func (n *Node) NamespaceURI() string {
+	if n == nil {
+		return ""
+	}
+	return n.namespace
+}
 
 // OwnerDocument returns the Document that owns this node.
 func (n *Node) OwnerDocument() *Document { return n.owner }
@@ -487,6 +570,324 @@ func (n *Node) Children() []*Node {
 		}
 	}
 	return out
+}
+
+// ParentElement returns the parent node if it is an ElementNode, or nil.
+func (n *Node) ParentElement() *Node {
+	if n == nil {
+		return nil
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	if n.parent != nil && n.parent.nodeType == ElementNode {
+		return n.parent
+	}
+	return nil
+}
+
+// FirstElementChild returns the first direct ElementNode child, or nil.
+func (n *Node) FirstElementChild() *Node {
+	if n == nil {
+		return nil
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	for c := n.firstChild; c != nil; c = c.nextSibling {
+		if c.nodeType == ElementNode {
+			return c
+		}
+	}
+	return nil
+}
+
+// LastElementChild returns the last direct ElementNode child, or nil.
+func (n *Node) LastElementChild() *Node {
+	if n == nil {
+		return nil
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	for c := n.lastChild; c != nil; c = c.prevSibling {
+		if c.nodeType == ElementNode {
+			return c
+		}
+	}
+	return nil
+}
+
+// NextElementSibling returns the next ElementNode sibling, or nil.
+func (n *Node) NextElementSibling() *Node {
+	if n == nil {
+		return nil
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	for c := n.nextSibling; c != nil; c = c.nextSibling {
+		if c.nodeType == ElementNode {
+			return c
+		}
+	}
+	return nil
+}
+
+// PrevElementSibling returns the previous ElementNode sibling, or nil.
+func (n *Node) PrevElementSibling() *Node {
+	if n == nil {
+		return nil
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	for c := n.prevSibling; c != nil; c = c.prevSibling {
+		if c.nodeType == ElementNode {
+			return c
+		}
+	}
+	return nil
+}
+
+// ChildElementCount returns the number of direct ElementNode children.
+func (n *Node) ChildElementCount() int {
+	if n == nil {
+		return 0
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	count := 0
+	for c := n.firstChild; c != nil; c = c.nextSibling {
+		if c.nodeType == ElementNode {
+			count++
+		}
+	}
+	return count
+}
+
+// CloneNode returns a detached clone of n. When deep is true, all descendants
+// are recursively cloned as well.
+func (n *Node) CloneNode(deep bool) *Node {
+	if n == nil {
+		return nil
+	}
+	d := n.owner
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.cloneNodeLocked(n, deep)
+}
+
+func (d *Document) cloneNodeLocked(n *Node, deep bool) *Node {
+	clone := d.allocNodeLocked(n.nodeType, n.tag, n.data)
+	clone.namespace = n.namespace
+	if len(n.attrs) > 0 {
+		clone.attrs = make([]attr, len(n.attrs))
+		copy(clone.attrs, n.attrs)
+	}
+	if deep {
+		for c := n.firstChild; c != nil; c = c.nextSibling {
+			childClone := d.cloneNodeLocked(c, true)
+			d.linkChildLocked(clone, childClone, nil)
+		}
+	}
+	return clone
+}
+
+// Contains reports whether other is n itself or a descendant of n.
+func (n *Node) Contains(other *Node) bool {
+	if n == nil || other == nil {
+		return false
+	}
+	if n == other {
+		return true
+	}
+	if n.owner != other.owner {
+		return false
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	return isInclusiveAncestorLocked(n, other)
+}
+
+// CompareDocumentPosition compares the position of other relative to n using
+// the standard DOM Node.compareDocumentPosition bitmask.
+func (n *Node) CompareDocumentPosition(other *Node) uint16 {
+	if n == other {
+		return 0
+	}
+	if n == nil || other == nil {
+		return DocumentPositionDisconnected | DocumentPositionImplementationSpecific | DocumentPositionPreceding
+	}
+	if n.owner != other.owner {
+		dir := DocumentPositionFollowing
+		if other.key.Document < n.key.Document || (other.key.Document == n.key.Document && other.key.Serial < n.key.Serial) {
+			dir = DocumentPositionPreceding
+		}
+		return DocumentPositionDisconnected | DocumentPositionImplementationSpecific | dir
+	}
+
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+
+	chainN := ancestorChainLocked(n)
+	chainOther := ancestorChainLocked(other)
+
+	if chainN[0] != chainOther[0] {
+		dir := DocumentPositionFollowing
+		if other.key.Serial < n.key.Serial {
+			dir = DocumentPositionPreceding
+		}
+		return DocumentPositionDisconnected | DocumentPositionImplementationSpecific | dir
+	}
+
+	i := 0
+	for i < len(chainN) && i < len(chainOther) && chainN[i] == chainOther[i] {
+		i++
+	}
+	if i == len(chainN) {
+		return DocumentPositionContainedBy | DocumentPositionFollowing
+	}
+	if i == len(chainOther) {
+		return DocumentPositionContains | DocumentPositionPreceding
+	}
+
+	childN := chainN[i]
+	childOther := chainOther[i]
+	for sib := childN.nextSibling; sib != nil; sib = sib.nextSibling {
+		if sib == childOther {
+			return DocumentPositionFollowing
+		}
+	}
+	return DocumentPositionPreceding
+}
+
+func ancestorChainLocked(n *Node) []*Node {
+	var rev []*Node
+	for cur := n; cur != nil; cur = cur.parent {
+		rev = append(rev, cur)
+	}
+	for l, r := 0, len(rev)-1; l < r; l, r = l+1, r-1 {
+		rev[l], rev[r] = rev[r], rev[l]
+	}
+	return rev
+}
+
+// Closest walks n and its ancestors, returning the first ElementNode matching
+// selector, or (nil, nil) if none match.
+func (n *Node) Closest(selector string) (*Node, error) {
+	parsed, err := parseSelectorList(selector)
+	if err != nil {
+		return nil, err
+	}
+	if n == nil {
+		return nil, nil
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	for cur := n; cur != nil; cur = cur.parent {
+		if cur.nodeType == ElementNode && parsed.matchLocked(cur, n) {
+			return cur, nil
+		}
+	}
+	return nil, nil
+}
+
+// GetElementsByTagName returns descendant elements matching tag in tree order.
+// "*" matches all descendant elements; matching is case-insensitive for HTML elements.
+func (n *Node) GetElementsByTagName(tag string) []*Node {
+	if n == nil || tag == "" {
+		return nil
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	var out []*Node
+	lower := strings.ToLower(tag)
+	matchAll := tag == "*"
+	collectByTagLocked(n, tag, lower, matchAll, &out)
+	return out
+}
+
+func collectByTagLocked(parent *Node, tag, lower string, matchAll bool, out *[]*Node) {
+	for c := parent.firstChild; c != nil; c = c.nextSibling {
+		if c.nodeType == ElementNode {
+			if matchAll {
+				*out = append(*out, c)
+			} else if c.namespace == HTMLNamespace || c.namespace == "" {
+				if c.tag == lower {
+					*out = append(*out, c)
+				}
+			} else if c.tag == tag {
+				*out = append(*out, c)
+			}
+			collectByTagLocked(c, tag, lower, matchAll, out)
+		}
+	}
+}
+
+// GetElementsByClassName returns descendant elements having ALL whitespace-separated
+// class tokens in names, in tree order. Empty names returns nil.
+func (n *Node) GetElementsByClassName(names string) []*Node {
+	if n == nil {
+		return nil
+	}
+	want := parseClassTokens(names)
+	if len(want) == 0 {
+		return nil
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	var out []*Node
+	collectByClassLocked(n, want, &out)
+	return out
+}
+
+func collectByClassLocked(parent *Node, want []string, out *[]*Node) {
+	for c := parent.firstChild; c != nil; c = c.nextSibling {
+		if c.nodeType == ElementNode {
+			if raw, ok := c.getAttrRawLocked("class"); ok {
+				tokens := parseClassTokens(raw)
+				if hasAllTokens(tokens, want) {
+					*out = append(*out, c)
+				}
+			}
+			collectByClassLocked(c, want, out)
+		}
+	}
+}
+
+func hasAllTokens(have, want []string) bool {
+	for _, w := range want {
+		found := false
+		for _, h := range have {
+			if h == w {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// GetElementsByName returns descendant elements whose name attribute equals name.
+func (n *Node) GetElementsByName(name string) []*Node {
+	if n == nil {
+		return nil
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	var out []*Node
+	collectByNameLocked(n, name, &out)
+	return out
+}
+
+func collectByNameLocked(parent *Node, name string, out *[]*Node) {
+	for c := parent.firstChild; c != nil; c = c.nextSibling {
+		if c.nodeType == ElementNode {
+			if val, ok := c.getAttrRawLocked("name"); ok && val == name {
+				*out = append(*out, c)
+			}
+			collectByNameLocked(c, name, out)
+		}
+	}
 }
 
 // QuerySelector finds the first descendant element of n matching selector.
@@ -802,6 +1203,144 @@ func (n *Node) InnerHTML() string {
 	return buf.String()
 }
 
+// OuterHTML serializes n itself (including its descendants) to HTML.
+func (n *Node) OuterHTML() string {
+	if n == nil {
+		return ""
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+
+	var buf bytes.Buffer
+	if n.nodeType == DocumentNode || n.nodeType == DocumentFragmentNode {
+		for c := n.firstChild; c != nil; c = c.nextSibling {
+			if hn := exportHTMLNodeLocked(c, nil); hn != nil {
+				_ = html.Render(&buf, hn)
+			}
+		}
+		return buf.String()
+	}
+	if hn := exportHTMLNodeLocked(n, nil); hn != nil {
+		_ = html.Render(&buf, hn)
+	}
+	return buf.String()
+}
+
+// InsertAdjacentHTML parses rawHTML as an HTML fragment and inserts the resulting
+// nodes relative to n at position ("beforebegin", "afterbegin", "beforeend", or
+// "afterend", case-insensitive).
+func (n *Node) InsertAdjacentHTML(position, rawHTML string) error {
+	if n == nil || n.nodeType != ElementNode {
+		return ErrUnsupportedMutation
+	}
+	pos := strings.ToLower(position)
+	if pos != "beforebegin" && pos != "afterbegin" && pos != "beforeend" && pos != "afterend" {
+		return ErrInvalidPosition
+	}
+
+	d := n.owner
+	d.mu.RLock()
+	var ctxTag string
+	if pos == "beforebegin" || pos == "afterend" {
+		if n.parent == nil || n.parent.nodeType == DocumentNode || !n.parent.canHaveChildren() {
+			d.mu.RUnlock()
+			return ErrUnsupportedMutation
+		}
+		ctxTag = n.parent.tag
+	} else {
+		ctxTag = n.tag
+	}
+	d.mu.RUnlock()
+
+	if ctxTag == "" {
+		ctxTag = "div"
+	}
+	ctxNode := &html.Node{
+		Type:     html.ElementNode,
+		DataAtom: atom.Lookup([]byte(ctxTag)),
+		Data:     ctxTag,
+	}
+	parsedNodes, err := html.ParseFragment(strings.NewReader(rawHTML), ctxNode)
+	if err != nil {
+		return err
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	var target, ref *Node
+	switch pos {
+	case "beforebegin":
+		if n.parent == nil || n.parent.nodeType == DocumentNode || !n.parent.canHaveChildren() {
+			return ErrUnsupportedMutation
+		}
+		target = n.parent
+		ref = n
+	case "afterbegin":
+		target = n
+		ref = n.firstChild
+	case "beforeend":
+		target = n
+		ref = nil
+	case "afterend":
+		if n.parent == nil || n.parent.nodeType == DocumentNode || !n.parent.canHaveChildren() {
+			return ErrUnsupportedMutation
+		}
+		target = n.parent
+		ref = n.nextSibling
+	}
+
+	var added []*Node
+	for _, hn := range parsedNodes {
+		if child := d.importHTMLNodeLocked(hn, true); child != nil {
+			d.linkChildLocked(target, child, ref)
+			added = append(added, child)
+		}
+	}
+	if len(added) > 0 {
+		d.revision++
+		d.notifyChildListLocked(target, added, nil)
+	}
+	return nil
+}
+
+// InsertAdjacentElement inserts el relative to n at position ("beforebegin",
+// "afterbegin", "beforeend", or "afterend", case-insensitive) and returns el.
+// For "beforebegin" and "afterend", returns (nil, nil) if n has no parent.
+func (n *Node) InsertAdjacentElement(position string, el *Node) (*Node, error) {
+	if n == nil || n.nodeType != ElementNode {
+		return nil, ErrUnsupportedMutation
+	}
+	pos := strings.ToLower(position)
+	if pos != "beforebegin" && pos != "afterbegin" && pos != "beforeend" && pos != "afterend" {
+		return nil, ErrInvalidPosition
+	}
+	if el == nil || el.nodeType != ElementNode {
+		return nil, ErrInvalidNode
+	}
+
+	switch pos {
+	case "beforebegin":
+		p := n.Parent()
+		if p == nil {
+			return nil, nil
+		}
+		return p.InsertBefore(el, n)
+	case "afterbegin":
+		return n.InsertBefore(el, n.FirstChild())
+	case "beforeend":
+		return n.AppendChild(el)
+	case "afterend":
+		p := n.Parent()
+		if p == nil {
+			return nil, nil
+		}
+		return p.InsertBefore(el, n.NextSibling())
+	default:
+		return nil, ErrInvalidPosition
+	}
+}
+
 // SetInnerHTML parses s as an HTML fragment in n's element context, marks any
 // inserted <script> elements as inert, and replaces n's children atomically.
 func (n *Node) SetInnerHTML(s string) error {
@@ -862,6 +1401,33 @@ func (n *Node) GetAttribute(name string) (string, bool) {
 func (n *Node) HasAttribute(name string) bool {
 	_, ok := n.GetAttribute(name)
 	return ok
+}
+
+// HasAttributes reports whether n has one or more attributes.
+func (n *Node) HasAttributes() bool {
+	if n == nil {
+		return false
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	return len(n.attrs) > 0
+}
+
+// AttributeNames returns a slice of all attribute names currently on n.
+func (n *Node) AttributeNames() []string {
+	if n == nil {
+		return nil
+	}
+	n.owner.mu.RLock()
+	defer n.owner.mu.RUnlock()
+	if len(n.attrs) == 0 {
+		return nil
+	}
+	names := make([]string, len(n.attrs))
+	for i, a := range n.attrs {
+		names[i] = a.name
+	}
+	return names
 }
 
 // SetAttribute sets or updates the named attribute on n.

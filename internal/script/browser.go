@@ -2,8 +2,12 @@ package script
 
 import (
 	"context"
+	"crypto/rand"
 	_ "embed"
 	"errors"
+	"fmt"
+	"strings"
+	"time"
 
 	"github.com/chinmay-sawant/own-browser/internal/document"
 	"github.com/hajimehoshi/ekuma"
@@ -30,10 +34,16 @@ func (r *Runtime) installBrowser(ctx context.Context) error {
 	}
 	r.queueObserverFlush, err = init.Invoke(ctx, r.nodeProto, map[string]any{
 		"on": r.nodeAddEventListener, "off": r.nodeRemoveEventListener,
-		"click": r.nodeClick, "layout": r.layout, "viewport": r.viewport,
+		"dispatch": r.nodeDispatchEvent,
+		"click":    r.nodeClick, "layout": r.layout, "viewport": r.viewport,
 		"classList": r.classList, "style": r.style,
 		"newObserver": r.newObserver, "flush": r.flushObservers,
-		"report": r.reportException,
+		"report":      r.reportException,
+		"parseURL":    parseURL,
+		"perfNow":     r.perfNow,
+		"timeOrigin":  float64(r.startTime.UnixNano()) / 1e6,
+		"randomBytes": jsRandomBytes,
+		"randomUUID":  jsRandomUUID,
 	})
 	return err
 }
@@ -123,7 +133,124 @@ func (r *Runtime) classList(ctx context.Context, this ekuma.Value, _ []ekuma.Val
 			}
 			return cl.Toggle(formatJSValue(args[0]), force...)
 		}),
+		"replace": r.mutator(func(ctx context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+			if len(args) < 2 {
+				return nil, document.ErrInvalidToken
+			}
+			oldTok := formatJSValue(args[0])
+			newTok := formatJSValue(args[1])
+			if !validClassToken(oldTok) || !validClassToken(newTok) {
+				return nil, document.ErrInvalidToken
+			}
+			tokens := classTokens(n)
+			idx := -1
+			for i, tok := range tokens {
+				if tok == oldTok {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				return false, nil
+			}
+			out := make([]string, 0, len(tokens))
+			seen := make(map[string]struct{}, len(tokens))
+			for i, tok := range tokens {
+				if i == idx {
+					tok = newTok
+				}
+				if _, dup := seen[tok]; !dup {
+					seen[tok] = struct{}{}
+					out = append(out, tok)
+				}
+			}
+			n.SetAttribute("class", strings.Join(out, " "))
+			return true, nil
+		}),
+		"item": ekuma.Func(func(ctx context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+			if len(args) < 1 {
+				return nil, nil
+			}
+			tokens := classTokens(n)
+			idx := int(args[0].Int())
+			if idx < 0 || idx >= len(tokens) {
+				return nil, nil
+			}
+			return tokens[idx], nil
+		}),
+		"_length": ekuma.Func(func(ctx context.Context, _ ekuma.Value, _ []ekuma.Value) (any, error) {
+			return len(classTokens(n)), nil
+		}),
+		"toString": ekuma.Func(func(ctx context.Context, _ ekuma.Value, _ []ekuma.Value) (any, error) {
+			raw, _ := n.GetAttribute("class")
+			return raw, nil
+		}),
 	}, nil
+}
+
+func validClassToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	for i := 0; i < len(tok); i++ {
+		switch tok[i] {
+		case ' ', '\t', '\n', '\f', '\r':
+			return false
+		}
+	}
+	return true
+}
+
+func classTokens(n *document.Node) []string {
+	raw, ok := n.GetAttribute("class")
+	if !ok || raw == "" {
+		return nil
+	}
+	var tokens []string
+	seen := make(map[string]struct{})
+	for _, tok := range strings.Fields(raw) {
+		if _, dup := seen[tok]; !dup {
+			seen[tok] = struct{}{}
+			tokens = append(tokens, tok)
+		}
+	}
+	return tokens
+}
+
+func (r *Runtime) perfNow(_ context.Context, _ ekuma.Value, _ []ekuma.Value) (any, error) {
+	return float64(time.Since(r.startTime).Nanoseconds()) / 1e6, nil
+}
+
+func jsRandomBytes(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if len(args) < 1 {
+		return nil, errors.New("randomBytes requires a byte length")
+	}
+	n := int(args[0].Int())
+	if n < 0 || n > 65536 {
+		return nil, errors.New("QuotaExceededError: requested length exceeds 65536 bytes")
+	}
+	buf := make([]byte, n)
+	if n > 0 {
+		if _, err := rand.Read(buf); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]any, n)
+	for i, b := range buf {
+		out[i] = int(b)
+	}
+	return out, nil
+}
+
+func jsRandomUUID(_ context.Context, _ ekuma.Value, _ []ekuma.Value) (any, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return nil, err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
 func (r *Runtime) style(ctx context.Context, this ekuma.Value, _ []ekuma.Value) (any, error) {
