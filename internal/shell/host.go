@@ -444,39 +444,107 @@ func (h *browserHost) openInNewTab(ctx context.Context, target *url.URL, backgro
 	h.initiator = nil
 }
 
-func (h *browserHost) onKeyDown(ctx context.Context, key string) error {
-	// OwnFrame prefixes arrow keys, but sends letter keys without modifiers.
-	if (key == "l" || key == "r" || key == "t" || key == "w") && (ebiten.IsKeyPressed(ebiten.KeyControl) || ebiten.IsKeyPressed(ebiten.KeyMeta)) {
-		key = "ctrl+" + key
+func normalizeShortcutKey(key string) string {
+	k := strings.ToLower(key)
+	var hasCtrl, hasAlt, hasShift bool
+	base := k
+	if k != "+" {
+		parts := strings.Split(k, "+")
+		base = parts[len(parts)-1]
+		for _, p := range parts[:len(parts)-1] {
+			switch p {
+			case "ctrl", "meta":
+				hasCtrl = true
+			case "alt":
+				hasAlt = true
+			case "shift":
+				hasShift = true
+			}
+		}
 	}
-	switch key {
-	case "ctrl+l", "meta+l":
+	if ebiten.IsKeyPressed(ebiten.KeyControl) || ebiten.IsKeyPressed(ebiten.KeyMeta) {
+		hasCtrl = true
+	}
+	if ebiten.IsKeyPressed(ebiten.KeyAlt) {
+		hasAlt = true
+	}
+	if ebiten.IsKeyPressed(ebiten.KeyShift) {
+		hasShift = true
+	}
+	var b strings.Builder
+	if hasCtrl {
+		b.WriteString("ctrl+")
+	}
+	if hasAlt {
+		b.WriteString("alt+")
+	}
+	if hasShift {
+		b.WriteString("shift+")
+	}
+	b.WriteString(base)
+	return b.String()
+}
+
+func (h *browserHost) onKeyDown(ctx context.Context, key string) error {
+	norm := normalizeShortcutKey(key)
+	switch norm {
+	case "ctrl+l", "alt+d", "f6":
+		if h.page == nil {
+			return nil
+		}
 		if err := h.page.Form().Focus(ctx, "ob-address"); err != nil {
 			return err
 		}
 		return h.page.Edit().SelectAll(ctx)
-	case "ctrl+t", "meta+t":
+	case "ctrl+t":
 		h.OpenNewTab(ctx)
-	case "ctrl+w", "meta+w":
+	case "ctrl+w":
 		h.CloseActiveTab(ctx)
 	case "ctrl+tab", "ctrl+pagedown":
 		h.NextTab(ctx)
 	case "ctrl+shift+tab", "ctrl+pageup":
 		h.PrevTab(ctx)
+	case "ctrl+1", "ctrl+2", "ctrl+3", "ctrl+4", "ctrl+5", "ctrl+6", "ctrl+7", "ctrl+8":
+		idx := int(norm[len(norm)-1] - '1')
+		if idx >= 0 && idx < len(h.tabs) {
+			h.SwitchToTab(ctx, h.tabs[idx].ID)
+		}
+	case "ctrl+9":
+		if len(h.tabs) > 0 {
+			h.SwitchToTab(ctx, h.tabs[len(h.tabs)-1].ID)
+		}
 	case "alt+left", "alt+arrowleft":
 		h.move(ctx, -1)
 	case "alt+right", "alt+arrowright":
 		h.move(ctx, 1)
 	case "alt+home":
 		h.submit(homeURL)
-	case "ctrl+r", "meta+r", "f5":
+	case "ctrl+r", "f5":
 		if e, ok := h.history.Current(); ok {
 			h.open(e.URL, e.Embedded, true)
 		}
+	case "f12", "ctrl+shift+i":
+		if h.page != nil {
+			h.page.Window().SetDevTools(!h.page.Window().DevTools())
+			h.syncChrome(ctx)
+		}
 	case "escape":
+		dirty := false
 		if h.history.Pending() {
 			h.history.Stop()
 			h.message = ""
+			dirty = true
+		}
+		curURL := ""
+		if cur, ok := h.history.Current(); ok && cur.URL != nil {
+			curURL = cur.URL.String()
+		}
+		if h.page != nil && (h.page.Form().FocusID() == "ob-address" || h.addressText != curURL || h.page.Form().FormValue("ob-address") != curURL) {
+			h.addressText = curURL
+			h.page.Form().SetFormValue("ob-address", curURL)
+			dirty = true
+		}
+		if dirty {
 			h.syncChrome(ctx)
 		}
 	default:
@@ -1266,6 +1334,8 @@ const strictReplayContentCSS = `
   -webkit-mask: none !important;
   -webkit-mask-image: none !important;
   filter: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   mix-blend-mode: normal !important;
   clip-path: none !important;
   isolation: auto !important;

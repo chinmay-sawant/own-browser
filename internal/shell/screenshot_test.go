@@ -101,6 +101,13 @@ func TestCaptureSampleScreenshots(t *testing.T) {
 			if err := os.WriteFile(dst, png, 0o644); err != nil {
 				t.Fatalf("write %s: %v", dst, err)
 			}
+			if tc.name == "demo" {
+				// Capture a second screenshot with the URL bar focused and SelectAll active (Ctrl+L / Ctrl+A).
+				_ = h.onKeyDown(ctx, "ctrl+l")
+				if selPNG := page.Probe().PNGWithContext(ctx); len(selPNG) > 0 {
+					_ = os.WriteFile(filepath.Join(outDir, "urlbar-selected.png"), selPNG, 0o644)
+				}
+			}
 		})
 	}
 }

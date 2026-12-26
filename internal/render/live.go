@@ -106,6 +106,17 @@ func (v *LiveView) Style(n *document.Node) map[string]string {
 	return style
 }
 
+const liveStrictReplayCSS = StrictReplayTheme + "\n" +
+	"*, *::before, *::after {backdrop-filter: none !important; -webkit-backdrop-filter: none !important}"
+
+func injectStrictReplayCSS(source string) string {
+	tag := "<style>" + liveStrictReplayCSS + "</style>"
+	if i := strings.Index(strings.ToLower(source), "</head>"); i >= 0 {
+		return source[:i] + tag + source[i:]
+	}
+	return tag + source
+}
+
 // Sync coalesces a task's writes. A zero outcome indicates no visible change.
 // A refusal rebuilds the fully composed document once without evaluating code.
 func (v *LiveView) Sync(ctx context.Context) (PatchOutcome, error) {
@@ -128,7 +139,18 @@ func (v *LiveView) Sync(ctx context.Context) (PatchOutcome, error) {
 		if v.compose != nil {
 			source = v.compose(source)
 		}
-		return UpdateDocument(ctx, v.page, source)
+		err := UpdateDocument(ctx, v.page, source)
+		if err != nil || v.page.Probe().Display() == nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			if retryErr := UpdateDocument(ctx, v.page, injectStrictReplayCSS(source)); retryErr == nil {
+				return nil
+			} else if err == nil {
+				return retryErr
+			}
+		}
+		return err
 	}
 	var patches []ownframe.ElementPatch
 	var outcome PatchOutcome
