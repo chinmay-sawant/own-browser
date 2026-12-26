@@ -392,78 +392,17 @@ func parsePositiveInt(raw string) int {
 }
 
 func buildVideoWidget(spec navigation.VideoSpec) *html.Node {
-	idx := strconv.Itoa(spec.Index)
-	wrap := &html.Node{
-		Type:     html.ElementNode,
-		DataAtom: atom.Div,
-		Data:     "div",
-		Attr: []html.Attribute{
-			{Key: "class", Val: "ob-video-wrap"},
-			{Key: "id", Val: "ob-video-wrap-" + idx},
-		},
+	view := VideoView{
+		Index:       spec.Index,
+		Source:      spec.ID,
+		Style:       videoFrameStyle(spec.Width, spec.Height),
+		Controls:    spec.Controls || spec.SrcURL != "",
+		ToggleLabel: videoToggleIcon(false),
 	}
-
-	imgAttrs := []html.Attribute{
-		{Key: "class", Val: "ob-video-frame"},
-		{Key: "id", Val: "ob-video-img-" + idx},
-		{Key: "src", Val: spec.ID},
-		{Key: "alt", Val: "Video"},
-	}
-	if style := videoFrameStyle(spec.Width, spec.Height); style != "" {
-		imgAttrs = append(imgAttrs, html.Attribute{Key: "style", Val: style})
-	}
-	wrap.AppendChild(&html.Node{
-		Type:     html.ElementNode,
-		DataAtom: atom.Img,
-		Data:     "img",
-		Attr:     imgAttrs,
-	})
-
-	if spec.Controls || spec.SrcURL != "" {
-		track := &html.Node{Type: html.ElementNode, Data: "button", DataAtom: atom.Button, Attr: []html.Attribute{
-			{Key: "type", Val: "button"}, {Key: "class", Val: "ob-video-track"}, {Key: "id", Val: "ob-video-track-" + idx}, {Key: "aria-label", Val: "Seek"},
-		}}
-		for _, name := range []string{"progress", "thumb", "buffer"} {
-			class := "ob-video-" + name
-			track.AppendChild(&html.Node{Type: html.ElementNode, Data: "span", DataAtom: atom.Span, Attr: []html.Attribute{{Key: "id", Val: class + "-" + idx}, {Key: "class", Val: class}}})
-		}
-		// The layout engine cannot restyle an out-of-flow box, so the positioned
-		// overlay holds an in-flow one that is shown and hidden.
-		overlay := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div, Attr: []html.Attribute{
-			{Key: "class", Val: "ob-video-overlay"},
-		}}
-		controls := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div, Attr: []html.Attribute{
-			{Key: "id", Val: "ob-video-controls-" + idx},
-		}}
-		overlay.AppendChild(controls)
-		controls.AppendChild(track)
-		bar := &html.Node{
-			Type:     html.ElementNode,
-			DataAtom: atom.Div,
-			Data:     "div",
-			Attr: []html.Attribute{
-				{Key: "class", Val: "ob-video-bar"},
-			},
-		}
-		bar.AppendChild(videoButton("ob-video-toggle-"+idx, videoToggleIcon(false)))
-		timeSpan := &html.Node{
-			Type:     html.ElementNode,
-			DataAtom: atom.Span,
-			Data:     "span",
-			Attr: []html.Attribute{
-				{Key: "id", Val: "ob-video-time-" + idx},
-				{Key: "class", Val: "ob-video-time"},
-			},
-		}
-		timeSpan.AppendChild(&html.Node{Type: html.TextNode, Data: "0:00 / 0:00"})
-		bar.AppendChild(timeSpan)
-		bar.AppendChild(videoButton("ob-video-back-"+idx, "-10s"))
-		bar.AppendChild(videoButton("ob-video-fwd-"+idx, "+10s"))
-		bar.AppendChild(videoButton("ob-video-mute-"+idx, "Mute"))
-		controls.AppendChild(bar)
-		wrap.AppendChild(overlay)
-	}
-	return wrap
+	context := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
+	// Parsing a generated fragment from a string cannot fail.
+	nodes, _ := html.ParseFragment(strings.NewReader(view.RenderString()), context)
+	return nodes[0]
 }
 
 func videoFrameStyle(width, height int) string {
@@ -477,21 +416,6 @@ func videoFrameStyle(width, height int) string {
 	default:
 		return ""
 	}
-}
-
-func videoButton(id, label string) *html.Node {
-	btn := &html.Node{
-		Type:     html.ElementNode,
-		DataAtom: atom.Button,
-		Data:     "button",
-		Attr: []html.Attribute{
-			{Key: "type", Val: "button"},
-			{Key: "id", Val: id},
-			{Key: "class", Val: "ob-video-btn"},
-		},
-	}
-	btn.AppendChild(&html.Node{Type: html.TextNode, Data: label})
-	return btn
 }
 
 func stripActive(parent *html.Node, entry *navigation.Entry, keep, videoKeep map[*html.Node]bool) {

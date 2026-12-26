@@ -1,11 +1,12 @@
 package shell
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
-	stdhtml "html"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,273 +145,60 @@ func renderYouTube(u *url.URL, rawHTML string, explore func() []ytVideoItem) (st
 		pageTitle = query + " - YouTube"
 	}
 
-	start := youTubeStart(u)
-	var b strings.Builder
-	b.WriteString(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>`)
-	b.WriteString(stdhtml.EscapeString(pageTitle))
-	b.WriteString(`</title><style>
-* { box-sizing: border-box; }
-body { margin: 0; padding: 0; font-family: sans-serif; background: #ffffff; color: #0f0f0f; }
-.yt-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 24px; border-bottom: 1px solid #e5e5e5; background: #ffffff; }
-.yt-brand, .yt-header-space { width: 128px; }
-.yt-brand { display: inline-flex; align-items: center; gap: 8px; text-decoration: none; color: #0f0f0f; font-size: 20px; font-weight: 700; letter-spacing: -0.5px; }
-.yt-play { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 22px; background: #ff0000; color: #ffffff; border-radius: 6px; font-size: 12px; font-weight: 700; }
-.yt-search-form { display: flex; align-items: center; flex: 1 1 auto; max-width: 560px; }
-.yt-search-input { flex: 1 1 auto; min-width: 0; height: 38px; line-height: 36px; padding: 0 14px; border: 1px solid #cccccc; border-radius: 20px 0 0 20px; font-size: 15px; color: #0f0f0f; background: #ffffff; }
-.yt-search-btn { height: 38px; padding: 0 20px; border: 1px solid #cccccc; border-left: none; border-radius: 0 20px 20px 0; background: #f8f8f8; color: #0f0f0f; font-size: 14px; font-weight: 600; cursor: pointer; }
-.yt-chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 24px; border-bottom: 1px solid #f0f0f0; background: #ffffff; }
-.yt-chip { display: inline-block; padding: 6px 14px; border-radius: 8px; background: #f2f2f2; color: #0f0f0f; text-decoration: none; font-size: 13px; font-weight: 600; }
-.yt-chip-active { background: #0f0f0f; color: #ffffff; }
-.yt-main { padding: 20px 24px; }
-.yt-welcome { display: flex; justify-content: center; padding: 40px 0; }
-.yt-nudge { width: 100%; max-width: 560px; padding: 32px 28px; border: 1px solid #e5e5e5; border-radius: 16px; background: #f9f9f9; text-align: center; }
-.yt-nudge h1 { margin: 0 0 10px 0; font-size: 24px; color: #0f0f0f; }
-.yt-nudge p { margin: 0; font-size: 15px; line-height: 22px; color: #606060; }
-.yt-grid { display: flex; flex-wrap: wrap; gap: 20px; }
-.yt-card { width: 320px; flex: 1 1 320px; max-width: 500px; background: #ffffff; }
-.yt-thumb-link { display: block; text-decoration: none; color: inherit; }
-.yt-thumb { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 12px; background: #e5e5e5; }
-.yt-title { display: block; margin: 10px 0 4px 0; font-size: 15px; font-weight: 600; line-height: 21px; color: #0f0f0f; text-decoration: none; }
-.yt-meta { font-size: 13px; line-height: 18px; color: #606060; }
-.yt-watch-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.yt-watch-primary { width: 66%; vertical-align: top; padding-right: 24px; }
-.yt-watch-sidebar { width: 34%; vertical-align: top; }
-#movie_player { width: 100%; overflow: hidden; }
-#movie_player .ob-video-wrap { max-width: none; }
-#movie_player .ob-video-frame { max-width: none; max-height: none; aspect-ratio: 16 / 9; }
-.yt-watch-thumb { display: block; width: 100%; height: 420px; object-fit: cover; border-radius: 12px; background: #0f0f0f; }
-.yt-playback-note { margin: 10px 0 0 0; padding: 10px 14px; border-radius: 8px; background: #fff8e6; border: 1px solid #f0d58c; color: #5c4300; font-size: 13px; }
-.yt-quality { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:10px 0; color:#555; font-size:13px; }
-.yt-quality button { padding:5px 10px; background:#eee; color:#161616; border:0; border-radius:6px; cursor:pointer; font-size:13px; }
-.yt-quality button.selected { background:#181818; color:white; }
-.yt-watch-title { margin: 14px 0 8px 0; font-size: 20px; font-weight: 700; line-height: 26px; color: #0f0f0f; }
-.yt-watch-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; font-size: 14px; color: #0f0f0f; font-weight: 600; }
-.yt-watch-meta span { color: #606060; font-weight: 400; }
-.yt-watch-desc { padding: 14px 16px; border-radius: 12px; background: #f2f2f2; color: #0f0f0f; font-size: 14px; line-height: 20px; white-space: pre-wrap; }
-.yt-side-list { display: flex; flex-direction: column; gap: 12px; }
-.yt-side-card { display: flex; gap: 10px; align-items: flex-start; text-decoration: none; color: inherit; }
-.yt-side-thumb { display: block; width: 168px; height: 94px; flex: 0 0 168px; object-fit: contain; border-radius: 8px; background: #e5e5e5; }
-.yt-side-info { flex: 1 1 auto; min-width: 0; }
-.yt-side-title { display: block; margin: 0 0 4px 0; font-size: 14px; font-weight: 600; line-height: 19px; color: #0f0f0f; text-decoration: none; }
-.yt-section-heading { margin: 0 0 14px 0; font-size: 17px; font-weight: 700; color: #0f0f0f; }
-@media (max-width: 960px) {
-  .yt-watch-table, .yt-watch-table tbody, .yt-watch-table tr, .yt-watch-primary, .yt-watch-sidebar { display: block; width: 100%; }
-  .yt-watch-primary { padding-right: 0; }
-  .yt-watch-sidebar { margin-top: 24px; }
-  .yt-header-space { display: none; }
+	view := YoutubeView{
+		PageTitle: pageTitle,
+		Query:     query,
+		AtHome:    query == "" && watch.VideoID == "",
+		Watching:  watch.VideoID != "",
+		HasVideos: len(videos) > 0,
+		Explore:   fallback,
+	}
+	for _, topic := range []string{"Music", "Programming", "Science", "Gaming", "News", "Documentaries"} {
+		view.AddTopic(ytTopic{
+			Name:   topic,
+			Href:   "https://www.youtube.com/results?search_query=" + url.QueryEscape(topic),
+			Active: strings.EqualFold(query, topic),
+		})
+	}
+	for _, v := range videos {
+		view.AddVideo(ytCard{
+			Href:     "https://www.youtube.com/watch?v=" + url.QueryEscape(v.ID),
+			ThumbURL: v.ThumbURL,
+			Title:    v.Title,
+			Channel:  v.Channel,
+			Stats:    joinStats(v.Views, v.Published, v.Duration),
+		})
+	}
+	view.NudgeTitle = cmp.Or(nudge.Title, "Try searching to get started")
+	view.NudgeSubtitle = cmp.Or(nudge.Subtitle, "Search for videos above or choose a topic to browse.")
+	if view.Watching {
+		view.HasPlayer = watch.PlayerScriptURL != "" && watch.PlayerResponseJSON != ""
+		view.HasQualities = len(watch.Qualities) > 0
+		for _, height := range watch.Qualities {
+			view.AddHeight(ytQuality{Height: height})
+		}
+		view.ThumbURL, view.ThumbAlt = watch.ThumbURL, watch.Title
+		view.Title = cmp.Or(watch.Title, "Video "+watch.VideoID)
+		view.Channel = watch.Channel
+		view.Details = joinStats(watch.Views, watch.Date, watch.Duration)
+		view.Description = watch.Description
+		if len(view.Description) > 1200 {
+			view.Description = view.Description[:1200] + "…"
+		}
+	}
+	if view.HasPlayer {
+		view.ConfigJSON = safeInlineScriptJSON(cmp.Or(watch.YTCfgJSON, "{}"))
+		view.PlayerResponseJSON = safeInlineScriptJSON(watch.PlayerResponseJSON)
+		view.PlayerURL = watch.PlayerScriptURL
+		view.PlayerURLJS = strconv.Quote(watch.PlayerScriptURL)
+		view.Start = youTubeStart(u)
+	}
+	return view.RenderString(), true
 }
-</style></head><body>`)
 
-	// Header with YouTube brand and working search form.
-	b.WriteString(`<div class="yt-header">`)
-	b.WriteString(`<a class="yt-brand" href="https://www.youtube.com/"><span class="yt-play">&#9654;</span><span>YouTube</span></a>`)
-	b.WriteString(`<form class="yt-search-form" action="https://www.youtube.com/results" method="get">`)
-	b.WriteString(`<input class="yt-search-input" type="text" name="search_query" placeholder="Search YouTube" value="`)
-	b.WriteString(stdhtml.EscapeString(query))
-	b.WriteString(`"><button class="yt-search-btn" type="submit">Search</button></form><div class="yt-header-space"></div>`)
-	b.WriteString(`</div>`)
-
-	// Quick topic chips.
-	topics := []string{"Music", "Programming", "Science", "Gaming", "News", "Documentaries"}
-	b.WriteString(`<div class="yt-chips">`)
-	homeClass := "yt-chip"
-	if query == "" && watch.VideoID == "" {
-		homeClass = "yt-chip yt-chip-active"
-	}
-	b.WriteString(`<a class="` + homeClass + `" href="https://www.youtube.com/">Home</a>`)
-	for _, topic := range topics {
-		cls := "yt-chip"
-		if strings.EqualFold(query, topic) {
-			cls = "yt-chip yt-chip-active"
-		}
-		href := "https://www.youtube.com/results?search_query=" + url.QueryEscape(topic)
-		b.WriteString(`<a class="` + cls + `" href="` + stdhtml.EscapeString(href) + `">` + stdhtml.EscapeString(topic) + `</a>`)
-	}
-	b.WriteString(`</div>`)
-
-	b.WriteString(`<div class="yt-main">`)
-
-	if watch.VideoID != "" {
-		b.WriteString(`<table class="yt-watch-table"><tr><td class="yt-watch-primary" valign="top">`)
-		if watch.PlayerScriptURL != "" && watch.PlayerResponseJSON != "" {
-			b.WriteString(`<div class="yt-player-host"><div id="movie_player"></div></div>`)
-			if len(watch.Qualities) > 0 {
-				b.WriteString(`<div class="yt-quality">Quality <button type="button" id="yt-quality-0">Auto</button>`)
-				for _, height := range watch.Qualities {
-					fmt.Fprintf(&b, `<button type="button" id="yt-quality-%d">%dp</button>`, height, height)
-				}
-				b.WriteString(`</div>`)
-			}
-		} else if watch.ThumbURL != "" {
-			b.WriteString(`<img class="yt-watch-thumb" src="` + stdhtml.EscapeString(watch.ThumbURL) + `" alt="` + stdhtml.EscapeString(watch.Title) + `">`)
-		}
-		title := watch.Title
-		if title == "" {
-			title = "Video " + watch.VideoID
-		}
-		b.WriteString(`<h1 class="yt-watch-title">` + stdhtml.EscapeString(title) + `</h1>`)
-		b.WriteString(`<div class="yt-watch-meta">`)
-		if watch.Channel != "" {
-			b.WriteString(stdhtml.EscapeString(watch.Channel))
-		}
-		var details []string
-		if watch.Views != "" {
-			details = append(details, watch.Views)
-		}
-		if watch.Date != "" {
-			details = append(details, watch.Date)
-		}
-		if watch.Duration != "" {
-			details = append(details, watch.Duration)
-		}
-		if len(details) > 0 {
-			b.WriteString(`<span>` + stdhtml.EscapeString(strings.Join(details, " • ")) + `</span>`)
-		}
-		b.WriteString(`</div>`)
-		if watch.Description != "" {
-			desc := watch.Description
-			if len(desc) > 1200 {
-				desc = desc[:1200] + "…"
-			}
-			b.WriteString(`<div class="yt-watch-desc">` + stdhtml.EscapeString(desc) + `</div>`)
-		}
-		b.WriteString(`</td>`)
-		if len(videos) > 0 {
-			b.WriteString(`<td class="yt-watch-sidebar" valign="top"><h2 class="yt-section-heading">Up next</h2><div class="yt-side-list">`)
-			for _, v := range videos {
-				href := "https://www.youtube.com/watch?v=" + url.QueryEscape(v.ID)
-				b.WriteString(`<div class="yt-side-card">`)
-				b.WriteString(`<a href="` + stdhtml.EscapeString(href) + `"><img class="yt-side-thumb" src="` + stdhtml.EscapeString(v.ThumbURL) + `" alt="` + stdhtml.EscapeString(v.Title) + `"></a>`)
-				b.WriteString(`<div class="yt-side-info">`)
-				b.WriteString(`<a class="yt-side-title" href="` + stdhtml.EscapeString(href) + `">` + stdhtml.EscapeString(v.Title) + `</a>`)
-				if v.Channel != "" {
-					b.WriteString(`<div class="yt-meta">` + stdhtml.EscapeString(v.Channel) + `</div>`)
-				}
-				var stats []string
-				if v.Views != "" {
-					stats = append(stats, v.Views)
-				}
-				if v.Published != "" {
-					stats = append(stats, v.Published)
-				}
-				if v.Duration != "" {
-					stats = append(stats, v.Duration)
-				}
-				if len(stats) > 0 {
-					b.WriteString(`<div class="yt-meta">` + stdhtml.EscapeString(strings.Join(stats, " • ")) + `</div>`)
-				}
-				b.WriteString(`</div></div>`)
-			}
-			b.WriteString(`</div></td>`)
-		}
-		b.WriteString(`</tr></table>`)
-	} else if fallback {
-		b.WriteString(`<h2 class="yt-section-heading">Explore</h2>`)
-	} else if query != "" {
-		b.WriteString(`<h2 class="yt-section-heading">Results for “` + stdhtml.EscapeString(query) + `”</h2>`)
-	}
-
-	if watch.VideoID == "" && len(videos) > 0 {
-		b.WriteString(`<div class="yt-grid">`)
-		for _, v := range videos {
-			href := "https://www.youtube.com/watch?v=" + url.QueryEscape(v.ID)
-			b.WriteString(`<div class="yt-card">`)
-			b.WriteString(`<a class="yt-thumb-link" href="` + stdhtml.EscapeString(href) + `">`)
-			b.WriteString(`<img class="yt-thumb" src="` + stdhtml.EscapeString(v.ThumbURL) + `" alt="` + stdhtml.EscapeString(v.Title) + `">`)
-			b.WriteString(`</a>`)
-			b.WriteString(`<a class="yt-title" href="` + stdhtml.EscapeString(href) + `">` + stdhtml.EscapeString(v.Title) + `</a>`)
-			if v.Channel != "" {
-				b.WriteString(`<div class="yt-meta">` + stdhtml.EscapeString(v.Channel) + `</div>`)
-			}
-			var stats []string
-			if v.Views != "" {
-				stats = append(stats, v.Views)
-			}
-			if v.Published != "" {
-				stats = append(stats, v.Published)
-			}
-			if v.Duration != "" {
-				stats = append(stats, v.Duration)
-			}
-			if len(stats) > 0 {
-				b.WriteString(`<div class="yt-meta">` + stdhtml.EscapeString(strings.Join(stats, " • ")) + `</div>`)
-			}
-			b.WriteString(`</div>`)
-		}
-		b.WriteString(`</div>`)
-	} else if watch.VideoID == "" {
-		title := nudge.Title
-		if title == "" {
-			title = "Try searching to get started"
-		}
-		subtitle := nudge.Subtitle
-		if subtitle == "" {
-			subtitle = "Search for videos above or choose a topic to browse."
-		}
-		b.WriteString(`<div class="yt-welcome"><div class="yt-nudge">`)
-		b.WriteString(`<h1>` + stdhtml.EscapeString(title) + `</h1>`)
-		b.WriteString(`<p>` + stdhtml.EscapeString(subtitle) + `</p></div>`)
-		b.WriteString(`</div>`)
-	}
-
-	b.WriteString(`</div>`)
-	if watch.VideoID != "" && watch.PlayerScriptURL != "" && watch.PlayerResponseJSON != "" {
-		cfgJSON := watch.YTCfgJSON
-		if cfgJSON == "" {
-			cfgJSON = "{}"
-		}
-		b.WriteString(`<script>
-window.ytcfg = window.ytcfg || {
-  data_: ` + safeInlineScriptJSON(cfgJSON) + `,
-  get: function(k, def) { return k in this.data_ ? this.data_[k] : def; },
-  set: function(k, v) { if (typeof k === "object" && k) Object.assign(this.data_, k); else this.data_[k] = v; }
-};
-window.ytInitialPlayerResponse = ` + safeInlineScriptJSON(watch.PlayerResponseJSON) + `;
-</script>`)
-		b.WriteString(`<script src="` + stdhtml.EscapeString(watch.PlayerScriptURL) + `"></script>`)
-		b.WriteString(`<script>
-try {
-  if (window.yt && window.yt.player && window.yt.player.Application && typeof window.yt.player.Application.create === "function") {
-    var cfgs = (window.ytcfg && window.ytcfg.get("WEB_PLAYER_CONTEXT_CONFIGS")) || {};
-    var ctxCfg = cfgs.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH || Object.values(cfgs)[0] || {};
-    /*ob-playback*/
-    const response = window.ytInitialPlayerResponse;
-    const formats = (response.streamingData || {}).adaptiveFormats || [];
-    const prefs = window._obPrefs || {start: ` + strconv.Itoa(start) + `,quality: formats.some(f => f.height === 720) ? 720 : 0};
-    const quality = ({144:"tiny",240:"small",360:"medium",480:"large",720:"hd720",1080:"hd1080"})[prefs.quality];
-    for (const button of document.querySelectorAll(".yt-quality button")) {
-      button.className = button.id === "yt-quality-" + prefs.quality ? "selected" : "";
-    }
-    const player = window._obYTPlayer = window.yt.player.Application.create("movie_player", {
-      args: {vq: quality || "auto", start: prefs.start, raw_player_response: response},
-      assets: { js: ` + strconv.Quote(watch.PlayerScriptURL) + ` }
-    }, ctxCfg);
-
-    function selectQuality() {
-      const el = document.querySelector(".html5-video-player") || document.getElementById("movie_player");
-      if (quality && el && typeof el.setPlaybackQualityRange === "function") {
-        el.setPlaybackQualityRange(quality, quality);
-      }
-    }
-    selectQuality();
-    if (player && typeof player.playVideo === "function") player.playVideo();
-    setTimeout(selectQuality,100);
-    setTimeout(selectQuality,1500);
-    var lastTime = -1;
-    setInterval(function() {
-      var video = document.querySelector("video");
-      if (!video || video.currentTime === lastTime) return;
-      lastTime = video.currentTime;
-      video.dispatchEvent(new Event("timeupdate"));
-    }, 250);
-  }
-} catch (e) {
-  console.error("yt-player-boot", String(e));
-}
-</script>`)
-	}
-	b.WriteString(`</body></html>`)
-	return b.String(), true
+// joinStats joins the values YouTube supplied, skipping the missing ones.
+func joinStats(values ...string) string {
+	return strings.Join(slices.DeleteFunc(values, func(s string) bool { return s == "" }), " • ")
 }
 
 func youTubeStart(u *url.URL) int {
