@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"mime"
 	"runtime"
 	"strconv"
 	"strings"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/chinmay-sawant/own-browser/internal/document"
 	"github.com/chinmay-sawant/own-browser/internal/loop"
+	"github.com/chinmay-sawant/own-browser/internal/policy"
+	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"github.com/hajimehoshi/ekuma"
 )
 
@@ -246,12 +249,39 @@ func NewRuntime(
 	doc *document.Document,
 	evLoop *loop.Loop,
 	reg *loop.ListenerRegistry,
-	policy *TrustPolicy,
+	trust *TrustPolicy,
 	opts Options,
 ) (*Runtime, error) {
 	if !cap.Trusted() {
 		return nil, ErrUntrustedScript
 	}
+	return newRuntime(doc, evLoop, reg, trust, opts)
+}
+
+// NewRemoteRuntime creates a fresh ekuma.VM for a network document whose
+// subresource and fetch requests are mediated by opts.Page.Router and an
+// active opts.Page.Session. Fails closed with ErrUntrustedScript if any
+// required broker session prerequisite is missing or inactive.
+func NewRemoteRuntime(
+	doc *document.Document,
+	evLoop *loop.Loop,
+	reg *loop.ListenerRegistry,
+	trust *TrustPolicy,
+	opts Options,
+) (*Runtime, error) {
+	if opts.Page.Router == nil || opts.Page.Session == nil || !opts.Page.Session.Active || opts.Page.URL == nil {
+		return nil, ErrUntrustedScript
+	}
+	return newRuntime(doc, evLoop, reg, trust, opts)
+}
+
+func newRuntime(
+	doc *document.Document,
+	evLoop *loop.Loop,
+	reg *loop.ListenerRegistry,
+	trust *TrustPolicy,
+	opts Options,
+) (*Runtime, error) {
 	if doc == nil {
 		doc = document.New()
 	}
@@ -266,7 +296,7 @@ func NewRuntime(
 		return nil, errors.New("script: document already has a runtime")
 	}
 	vm := new(ekuma.VM)
-	policy.recordVMCreation()
+	trust.recordVMCreation()
 
 	r := &Runtime{
 		vm:                vm,
@@ -623,6 +653,10 @@ func (r *Runtime) RunClassicScripts(ctx context.Context, sourceURL string, scrip
 			record(Diagnostic{URL: sourceURL, Message: "only inline scripts at the end of the body are supported"})
 			continue
 		}
+		if !r.allowInlineScript(r.documentOriginURL()) {
+			record(formatDiagnostic(sourceURL, policy.ErrCSPBlocked))
+			continue
+		}
 		_, err := r.Eval(ctx, sourceURL, sc.Body)
 		if err != nil {
 			record(formatDiagnostic(sourceURL, err))
@@ -635,13 +669,15 @@ func (r *Runtime) RunClassicScripts(ctx context.Context, sourceURL string, scrip
 }
 
 func isClassicScriptType(raw string) bool {
-	t := strings.ToLower(strings.TrimSpace(raw))
-	switch t {
-	case "", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript":
+	t := strings.TrimSpace(raw)
+	if t == "" {
 		return true
-	default:
+	}
+	media, _, err := mime.ParseMediaType(t)
+	if err != nil {
 		return false
 	}
+	return resource.IsJavaScriptMIME(media)
 }
 
 // DispatchClick builds the root-to-target NodeID path for target, dispatches a

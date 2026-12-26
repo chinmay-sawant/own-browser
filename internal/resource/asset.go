@@ -34,6 +34,7 @@ const (
 	KindStylesheet
 	KindImage
 	KindFont
+	KindScript
 )
 
 func (k Kind) String() string {
@@ -46,6 +47,8 @@ func (k Kind) String() string {
 		return "image"
 	case KindFont:
 		return "font"
+	case KindScript:
+		return "script"
 	default:
 		return "unknown"
 	}
@@ -61,8 +64,36 @@ func (k Kind) acceptHeader() (string, bool) {
 		return "image/png,image/jpeg,image/gif,image/webp,image/svg+xml,*/*;q=0.1", true
 	case KindFont:
 		return "font/woff2,font/woff,font/ttf,font/otf,*/*;q=0.1", true
+	case KindScript:
+		return "*/*", true
 	default:
 		return "", false
+	}
+}
+
+// IsJavaScriptMIME reports whether mediaType is a standard WHATWG JavaScript
+// MIME type (case-insensitive, trimmed).
+func IsJavaScriptMIME(mediaType string) bool {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "text/javascript",
+		"application/javascript",
+		"application/x-javascript",
+		"text/ecmascript",
+		"application/ecmascript",
+		"text/javascript1.0",
+		"text/javascript1.1",
+		"text/javascript1.2",
+		"text/javascript1.3",
+		"text/javascript1.4",
+		"text/javascript1.5",
+		"text/jscript",
+		"text/livescript",
+		"text/x-ecmascript",
+		"text/x-javascript",
+		"application/x-ecmascript":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -85,6 +116,8 @@ func (k Kind) allowsMIME(mediaType string) bool {
 			return true
 		}
 		return false
+	case KindScript:
+		return IsJavaScriptMIME(mediaType)
 	default:
 		return false
 	}
@@ -182,7 +215,7 @@ func (c *Client) FetchAsset(ctx context.Context, target *url.URL, kind Kind, max
 		}
 		return AssetResponse{}, safeError(err)
 	}
-	if kind == KindStylesheet || kind == KindDocument || mediaType == "image/svg+xml" {
+	if kind == KindStylesheet || kind == KindDocument || kind == KindScript || mediaType == "image/svg+xml" {
 		body, err = decodeTextBytes(body, params["charset"], maxBytes)
 		if err != nil {
 			return AssetResponse{}, err

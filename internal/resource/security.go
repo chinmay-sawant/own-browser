@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"github.com/chinmay-sawant/own-browser/internal/broker"
 	"github.com/chinmay-sawant/own-browser/internal/policy"
 )
+
+const maxScriptBody = 2 << 20
 
 // Subresource security policy sentinel errors.
 var (
@@ -116,6 +119,8 @@ func policyKindAndDirective(kind Kind) (policy.ResourceKind, string) {
 		return policy.ResourceFont, policy.CSPDirectiveFontSrc
 	case KindImage:
 		return policy.ResourceImage, policy.CSPDirectiveImgSrc
+	case KindScript:
+		return policy.ResourceScript, policy.CSPDirectiveScriptSrc
 	case KindDocument:
 		return policy.ResourceDocument, policy.CSPDirectiveDefaultSrc
 	default:
@@ -184,7 +189,15 @@ func (c *Client) NewBrokerRouter() *broker.ResourceRouter {
 		}
 		defer resp.Body.Close()
 
-		body, err := readLimited(resp.Body)
+		var body []byte
+		if isJavaScriptResponse(resp.Header) {
+			body, err = ReadAsset(resp.Body, maxScriptBody)
+			if err != nil && !errors.Is(err, ErrAssetTooLarge) {
+				err = safeError(err)
+			}
+		} else {
+			body, err = readLimited(resp.Body)
+		}
 		if err != nil {
 			return broker.RawNetworkResponse{}, err
 		}
@@ -201,4 +214,16 @@ func (c *Client) NewBrokerRouter() *broker.ResourceRouter {
 			TLS:        tlsState,
 		}, nil
 	})
+}
+
+func isJavaScriptResponse(headers http.Header) bool {
+	rawCT := strings.TrimSpace(headers.Get("Content-Type"))
+	if rawCT == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(rawCT)
+	if err != nil {
+		return false
+	}
+	return IsJavaScriptMIME(mediaType)
 }

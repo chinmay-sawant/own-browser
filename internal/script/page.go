@@ -4,14 +4,17 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/chinmay-sawant/own-browser/internal/broker"
 	"github.com/chinmay-sawant/own-browser/internal/document"
 	"github.com/chinmay-sawant/own-browser/internal/loop"
 	"github.com/chinmay-sawant/own-browser/internal/navigation"
+	"github.com/chinmay-sawant/own-browser/internal/policy"
 	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"github.com/hajimehoshi/ekuma"
 )
@@ -25,11 +28,13 @@ type StorageBackend interface {
 	Keys() []string
 }
 
-// PageOptions is provided only for an embedded browsing context.
+// PageOptions is provided only for an embedded or brokered browsing context.
 type PageOptions struct {
 	URL            *url.URL
 	State          string
 	Transport      http.RoundTripper
+	Router         *broker.ResourceRouter
+	Session        *broker.DocumentSession
 	Wake           func()
 	ChangeState    func(target *url.URL, state string, replace bool) error
 	Traverse       func(delta int)
@@ -41,6 +46,13 @@ type PageOptions struct {
 }
 
 func (o PageOptions) allowsURL(u *url.URL) bool {
+	if o.Router != nil && o.Session != nil && o.Session.OriginURL != nil {
+		docOrig, err1 := policy.OriginFromURL(o.Session.OriginURL)
+		targetOrig, err2 := policy.OriginFromURL(u)
+		if err1 == nil && err2 == nil && docOrig == targetOrig {
+			return true
+		}
+	}
 	if resource.FixtureURL(u) {
 		return true
 	}
@@ -48,12 +60,13 @@ func (o PageOptions) allowsURL(u *url.URL) bool {
 }
 
 type pageState struct {
-	url     *url.URL
-	state   string
-	seq     int
-	pending map[int]pendingRequest
-	scripts *scriptQueue
-	modules map[string]*ekuma.Module
+	url       *url.URL
+	state     string
+	seq       int
+	pending   map[int]pendingRequest
+	scripts   *scriptQueue
+	modules   map[string]*ekuma.Module
+	importMap map[string]string
 }
 
 type pendingRequest struct {
@@ -69,7 +82,13 @@ func (r *Runtime) installPage(ctx context.Context) error {
 	if !o.allowsURL(o.URL) {
 		return resource.ErrDestination
 	}
-	r.page = pageState{url: o.URL, state: o.State, pending: make(map[int]pendingRequest), modules: make(map[string]*ekuma.Module)}
+	r.page = pageState{
+		url:       o.URL,
+		state:     o.State,
+		pending:   make(map[int]pendingRequest),
+		modules:   make(map[string]*ekuma.Module),
+		importMap: make(map[string]string),
+	}
 	r.sourceURL = o.URL.String()
 	s, err := r.vm.ParseScript(ctx, "application.js", applicationJS)
 	if err != nil {
@@ -203,6 +222,88 @@ func (r *Runtime) request(target *url.URL, method, body string, executable bool,
 	return id, nil
 }
 
+func (r *Runtime) requestBroker(
+	target *url.URL,
+	method, body string,
+	kind policy.ResourceKind,
+	mode policy.CORSMode,
+	creds policy.CredentialsMode,
+	allowOpaque bool,
+	done func(resource.Response, error),
+) (int, error) {
+	o := r.opts.Page
+	if o.Router == nil || o.Session == nil || !o.Session.Active || target == nil || r.Disposed() {
+		return 0, resource.ErrDestination
+	}
+	if len(r.page.pending) >= 64 {
+		return 0, errors.New("too many pending requests")
+	}
+	r.page.seq++
+	id := r.page.seq
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	r.page.pending[id] = pendingRequest{cancel, done}
+	q, gen := r.evLoop, r.evLoop.Generation()
+	router, sess, wake := o.Router, o.Session, o.Wake
+	req := broker.FetchRequest{
+		URL:             target.String(),
+		Method:          method,
+		Kind:            kind,
+		Mode:            mode,
+		Credentials:     creds,
+		AllowOpaqueBody: allowOpaque,
+	}
+	go func() {
+		fresp, err := router.Fetch(ctx, sess, req)
+		if ctx.Err() == context.Canceled {
+			return
+		}
+		var resp resource.Response
+		if err == nil {
+			resp, err = brokerFetchToResponse(fresp, target, kind, allowOpaque)
+		}
+		if q.Post(gen, func() { r.finishRequest(id, resp, err) }) && wake != nil {
+			wake()
+		}
+	}()
+	return id, nil
+}
+
+func brokerFetchToResponse(fresp broker.FetchResponse, fallbackURL *url.URL, kind policy.ResourceKind, allowOpaque bool) (resource.Response, error) {
+	finalURL := fallbackURL
+	if fresp.FinalURL != "" {
+		if parsed, err := url.Parse(fresp.FinalURL); err == nil && parsed.Scheme != "" {
+			finalURL = parsed
+		}
+	}
+	if fresp.Opaque {
+		if !allowOpaque {
+			return resource.Response{}, policy.ErrCORSDenied
+		}
+		return resource.Response{
+			URL:    finalURL,
+			Status: fresp.StatusCode,
+			Body:   string(fresp.OpaqueBody),
+			Header: fresp.Headers.Clone(),
+		}, nil
+	}
+	media, _, _ := mime.ParseMediaType(fresp.Headers.Get("Content-Type"))
+	if kind == policy.ResourceScript {
+		if fresp.StatusCode < 200 || fresp.StatusCode >= 300 {
+			return resource.Response{}, resource.ErrAssetStatus
+		}
+		if !resource.IsJavaScriptMIME(media) {
+			return resource.Response{}, resource.ErrAssetMIME
+		}
+	}
+	return resource.Response{
+		URL:    finalURL,
+		Status: fresp.StatusCode,
+		MIME:   media,
+		Body:   string(fresp.Body),
+		Header: fresp.Headers.Clone(),
+	}, nil
+}
+
 func (r *Runtime) takeRequest(id int) (pendingRequest, bool) {
 	op, ok := r.page.pending[id]
 	if ok {
@@ -229,19 +330,39 @@ func (r *Runtime) jsRequest(_ context.Context, _ ekuma.Value, a []ekuma.Value) (
 		return nil, err
 	}
 	cb := a[3]
-	return r.request(target, a[0].String(), a[2].String(), false, func(resp resource.Response, err error) {
+	onDone := func(resp resource.Response, err error) {
 		if err != nil {
 			r.invokeCallback(cb, "NetworkError")
 			return
 		}
 		headers := map[string]any{}
-		for _, h := range []string{"Content-Type", "Content-Length", "Cache-Control", "Expires", "Last-Modified", "Content-Language", "Pragma"} {
-			if value := resp.Header.Get(h); value != "" {
-				headers[strings.ToLower(h)] = value
+		if r.opts.Page.Router != nil && r.opts.Page.Session != nil {
+			for name, vals := range resp.Header {
+				lower := strings.ToLower(name)
+				if lower == "set-cookie" || lower == "set-cookie2" {
+					continue
+				}
+				if len(vals) > 0 {
+					headers[lower] = strings.Join(vals, ", ")
+				}
+			}
+		} else {
+			for _, h := range []string{"Content-Type", "Content-Length", "Cache-Control", "Expires", "Last-Modified", "Content-Language", "Pragma"} {
+				if value := resp.Header.Get(h); value != "" {
+					headers[strings.ToLower(h)] = value
+				}
 			}
 		}
-		r.invokeCallback(cb, "", map[string]any{"status": resp.Status, "url": resp.URL.String(), "headers": headers, "body": resp.Body})
-	})
+		urlStr := ""
+		if resp.URL != nil {
+			urlStr = resp.URL.String()
+		}
+		r.invokeCallback(cb, "", map[string]any{"status": resp.Status, "url": urlStr, "headers": headers, "body": resp.Body})
+	}
+	if r.opts.Page.Router != nil && r.opts.Page.Session != nil {
+		return r.requestBroker(target, a[0].String(), a[2].String(), policy.ResourceFetch, policy.CORSModeCORS, policy.CredentialsSameOrigin, false, onDone)
+	}
+	return r.request(target, a[0].String(), a[2].String(), false, onDone)
 }
 
 func (r *Runtime) jsAbort(_ context.Context, _ ekuma.Value, a []ekuma.Value) (any, error) {

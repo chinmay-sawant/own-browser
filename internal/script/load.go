@@ -2,6 +2,7 @@ package script
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,10 +11,16 @@ import (
 	"github.com/chinmay-sawant/own-browser/internal/document"
 	"github.com/chinmay-sawant/own-browser/internal/loop"
 	"github.com/chinmay-sawant/own-browser/internal/navigation"
+	"github.com/chinmay-sawant/own-browser/internal/policy"
 	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"github.com/hajimehoshi/ekuma"
 	"github.com/tdewolff/parse/v2"
 	"github.com/tdewolff/parse/v2/js"
+)
+
+const (
+	maxExternalClassicScripts = 64
+	maxDocumentScriptBytes    = 16 << 20
 )
 
 type scriptQueue struct {
@@ -59,24 +66,55 @@ func (r *Runtime) ScriptsDone() bool {
 }
 
 // StartDocument runs once on the owning loop. External scripts, module
-// dependencies and JS requests all use the same bounded fixture transport.
+// dependencies and JS requests route through the configured broker ResourceRouter
+// (for remote documents) or the bounded fixture transport (for embedded fixtures).
 func (r *Runtime) StartDocument(ctx context.Context, scripts []InlineScript) {
 	q := &scriptQueue{sources: make(map[string]*moduleSource)}
 	r.page.scripts = q
+	if r.page.importMap == nil {
+		r.page.importMap = make(map[string]string)
+	}
 	r.vm.SetModuleLoader(r.lookupModule)
+	r.vm.SetImportMeta(func(_ context.Context, m *ekuma.Module) map[string]any {
+		if m == nil {
+			return nil
+		}
+		return map[string]any{"url": m.Name()}
+	})
+
+	baseURL := r.documentBaseURL()
+	docURL := r.documentOriginURL()
+	externalClassicCount := 0
+
 	var start []func()
 	var pauses []func()
 	for index, sc := range scripts {
-		module := strings.EqualFold(strings.TrimSpace(sc.Type), "module")
+		trimmedType := strings.TrimSpace(sc.Type)
+		if strings.EqualFold(trimmedType, "importmap") {
+			if !sc.external {
+				r.parseImportMap(sc.Body, baseURL)
+			}
+			continue
+		}
+		module := strings.EqualFold(trimmedType, "module")
 		if !module && !isClassicScriptType(sc.Type) {
 			continue
 		}
+		if !module && sc.node != nil && sc.node.HasAttribute("nomodule") {
+			continue
+		}
+		if !sc.external && !r.allowInlineScript(docURL) {
+			if r.opts.OnDiagnostic != nil {
+				r.opts.OnDiagnostic(formatDiagnostic(r.sourceURL, policy.ErrCSPBlocked))
+			}
+			continue
+		}
 		job := &scriptJob{name: r.sourceURL, body: sc.Body, module: module}
-		job.async = (sc.external || module) && sc.node.HasAttribute("async")
+		job.async = (sc.external || module) && sc.node != nil && sc.node.HasAttribute("async")
 		switch {
 		case job.async:
 			q.async++
-		case module || (sc.external && sc.node.HasAttribute("defer")):
+		case module || (sc.external && sc.node != nil && sc.node.HasAttribute("defer")):
 			q.deferred = append(q.deferred, job)
 		default:
 			q.blocking = append(q.blocking, job)
@@ -88,6 +126,8 @@ func (r *Runtime) StartDocument(ctx context.Context, scripts []InlineScript) {
 			job.ready = true
 			continue
 		}
+		sc := sc
+		index := index
 		start = append(start, func() {
 			complete := func(err error) {
 				job.err, job.ready = err, true
@@ -98,26 +138,51 @@ func (r *Runtime) StartDocument(ctx context.Context, scripts []InlineScript) {
 				r.progress(ctx, q)
 			}
 			if !sc.external {
-				job.name += fmt.Sprintf("#inline-%d", index)
-				r.preload(job.name, &job.body, complete)
+				inlineBase := r.sourceURL
+				if baseURL != nil {
+					inlineBase = baseURL.String()
+				}
+				job.name = fmt.Sprintf("%s#inline-%d", inlineBase, index)
+				_, creds, _ := scriptCORSOptions(sc.node, true)
+				r.preload(job.name, &job.body, creds, complete)
 				return
 			}
-			u, err := navigation.Resolve(r.opts.Page.URL, sc.Src)
+			u, err := navigation.Resolve(baseURL, sc.Src)
 			if err != nil || strings.TrimSpace(sc.Src) == "" {
 				complete(resource.ErrDestination)
 				return
 			}
 			job.name = u.String()
 			if module {
-				r.preload(job.name, nil, complete)
+				_, creds, _ := scriptCORSOptions(sc.node, true)
+				r.preload(job.name, nil, creds, complete)
 				return
 			}
-			_, err = r.request(u, "GET", "", true, func(resp resource.Response, err error) {
+			externalClassicCount++
+			if externalClassicCount > maxExternalClassicScripts {
+				complete(errors.New("external script count limit exceeded"))
+				return
+			}
+			onClassic := func(resp resource.Response, err error) {
 				if err == nil {
-					job.name, job.body = resp.URL.String(), resp.Body
+					q.bytes += len(resp.Body)
+					if q.bytes > maxDocumentScriptBytes {
+						err = errors.New("script byte limit exceeded")
+					} else {
+						if resp.URL != nil {
+							job.name = resp.URL.String()
+						}
+						job.body = resp.Body
+					}
 				}
 				complete(err)
-			})
+			}
+			if r.opts.Page.Router != nil && r.opts.Page.Session != nil {
+				mode, creds, allowOpaque := scriptCORSOptions(sc.node, false)
+				_, err = r.requestBroker(u, "GET", "", policy.ResourceScript, mode, creds, allowOpaque, onClassic)
+			} else {
+				_, err = r.request(u, "GET", "", true, onClassic)
+			}
 			if err != nil {
 				complete(err)
 			}
@@ -133,6 +198,116 @@ func (r *Runtime) StartDocument(ctx context.Context, scripts []InlineScript) {
 		}
 	}
 	r.progress(ctx, q)
+}
+
+func (r *Runtime) documentOriginURL() *url.URL {
+	if r.opts.Page.Session != nil && r.opts.Page.Session.OriginURL != nil {
+		return r.opts.Page.Session.OriginURL
+	}
+	return r.opts.Page.URL
+}
+
+func (r *Runtime) allowInlineScript(docURL *url.URL) bool {
+	if r.opts.Page.Session == nil || r.opts.Page.Session.CSP == nil {
+		return true
+	}
+	return r.opts.Page.Session.CSP.Allow(policy.CSPDirectiveScriptSrc, docURL, nil, true)
+}
+
+func (r *Runtime) documentBaseURL() *url.URL {
+	docURL := r.opts.Page.URL
+	if docURL == nil || r.doc == nil || r.doc.Root() == nil {
+		return docURL
+	}
+	var found string
+	var hasBase bool
+	var walk func(n *document.Node)
+	walk = func(n *document.Node) {
+		if hasBase {
+			return
+		}
+		for _, c := range n.ChildNodes() {
+			if hasBase {
+				return
+			}
+			if c.Type() != document.ElementNode || c.Inert() {
+				continue
+			}
+			if c.Tag() == "base" {
+				if href, ok := c.GetAttribute("href"); ok {
+					found = href
+					hasBase = true
+					return
+				}
+			}
+			walk(c)
+		}
+	}
+	walk(r.doc.Root())
+	if !hasBase || strings.TrimSpace(found) == "" {
+		return docURL
+	}
+	resolved, err := navigation.Resolve(docURL, found)
+	if err != nil || (resolved.Scheme != "http" && resolved.Scheme != "https") {
+		return docURL
+	}
+	if r.opts.Page.Session != nil && r.opts.Page.Session.CSP != nil {
+		if !r.opts.Page.Session.CSP.AllowBaseURI(r.documentOriginURL(), resolved) {
+			return docURL
+		}
+	}
+	return resolved
+}
+
+func (r *Runtime) parseImportMap(body string, baseURL *url.URL) {
+	if baseURL == nil {
+		return
+	}
+	var parsed struct {
+		Imports map[string]string `json:"imports"`
+	}
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		if r.opts.OnDiagnostic != nil {
+			r.opts.OnDiagnostic(formatDiagnostic(r.sourceURL, fmt.Errorf("invalid importmap: %w", err)))
+		}
+		return
+	}
+	for spec, target := range parsed.Imports {
+		if spec == "" || strings.TrimSpace(target) == "" {
+			continue
+		}
+		resolved, err := navigation.Resolve(baseURL, target)
+		if err != nil {
+			continue
+		}
+		resolvedStr := resolved.String()
+		if strings.HasSuffix(spec, "/") && !strings.HasSuffix(resolvedStr, "/") {
+			continue
+		}
+		r.page.importMap[spec] = resolvedStr
+	}
+}
+
+func scriptCORSOptions(node *document.Node, isModule bool) (policy.CORSMode, policy.CredentialsMode, bool) {
+	hasCORS := node != nil && node.HasAttribute("crossorigin")
+	val := ""
+	if hasCORS {
+		raw, _ := node.GetAttribute("crossorigin")
+		val = strings.ToLower(strings.TrimSpace(raw))
+	}
+	if isModule {
+		if hasCORS && val == "use-credentials" {
+			return policy.CORSModeCORS, policy.CredentialsInclude, false
+		}
+		return policy.CORSModeCORS, policy.CredentialsOmit, false
+	}
+	if hasCORS {
+		if val == "use-credentials" {
+			return policy.CORSModeCORS, policy.CredentialsInclude, false
+		}
+		return policy.CORSModeCORS, policy.CredentialsSameOrigin, false
+	}
+	return policy.CORSModeNoCORS, policy.CredentialsSameOrigin, true
 }
 
 func (r *Runtime) progress(ctx context.Context, q *scriptQueue) {
@@ -198,7 +373,7 @@ type moduleSource struct {
 	ready        bool
 }
 
-func (r *Runtime) preload(name string, inline *string, finish func(error)) {
+func (r *Runtime) preload(name string, inline *string, creds policy.CredentialsMode, finish func(error)) {
 	visited := map[string]bool{}
 	outstanding := 1
 	var failed error
@@ -210,7 +385,7 @@ func (r *Runtime) preload(name string, inline *string, finish func(error)) {
 		}
 		visited[key] = true
 		outstanding++
-		r.loadModule(key, body, done)
+		r.loadModule(key, body, creds, done)
 	}
 	done = func(deps []string, err error) {
 		if failed == nil {
@@ -228,19 +403,71 @@ func (r *Runtime) preload(name string, inline *string, finish func(error)) {
 	done(nil, nil)
 }
 
-func resolveModule(ref, spec string) (string, error) {
-	base, err := url.Parse(ref)
-	if err != nil {
-		return "", err
+func (r *Runtime) validateModuleURL(u *url.URL) (string, error) {
+	if u == nil {
+		return "", resource.ErrDestination
 	}
-	u, err := navigation.Resolve(base, spec)
-	if err != nil || !resource.FixtureURL(u) {
+	if r.opts.Page.Router != nil {
+		scheme := strings.ToLower(u.Scheme)
+		if (scheme != "http" && scheme != "https") || u.Host == "" {
+			return "", resource.ErrDestination
+		}
+		return u.String(), nil
+	}
+	if !resource.FixtureURL(u) {
 		return "", resource.ErrDestination
 	}
 	return u.String(), nil
 }
 
-func (r *Runtime) loadModule(key string, inline *string, done func([]string, error)) {
+func isURLOrRelativeSpecifier(spec string) bool {
+	if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") || strings.HasPrefix(spec, "/") {
+		return true
+	}
+	lower := strings.ToLower(spec)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+func (r *Runtime) resolveModule(ref, spec string) (string, error) {
+	if len(r.page.importMap) > 0 {
+		if mapped, ok := r.page.importMap[spec]; ok {
+			u, err := navigation.Parse(mapped)
+			if err != nil {
+				return "", resource.ErrDestination
+			}
+			return r.validateModuleURL(u)
+		}
+		bestPrefix := ""
+		bestTarget := ""
+		for prefix, target := range r.page.importMap {
+			if strings.HasSuffix(prefix, "/") && strings.HasPrefix(spec, prefix) && len(prefix) > len(bestPrefix) {
+				bestPrefix = prefix
+				bestTarget = target
+			}
+		}
+		if bestPrefix != "" {
+			u, err := navigation.Parse(bestTarget + spec[len(bestPrefix):])
+			if err != nil {
+				return "", resource.ErrDestination
+			}
+			return r.validateModuleURL(u)
+		}
+	}
+	if !isURLOrRelativeSpecifier(spec) {
+		return "", resource.ErrDestination
+	}
+	base, err := url.Parse(ref)
+	if err != nil {
+		return "", err
+	}
+	u, err := navigation.Resolve(base, spec)
+	if err != nil {
+		return "", resource.ErrDestination
+	}
+	return r.validateModuleURL(u)
+}
+
+func (r *Runtime) loadModule(key string, inline *string, creds policy.CredentialsMode, done func([]string, error)) {
 	q := r.page.scripts
 	if m := q.sources[key]; m != nil {
 		if m.ready {
@@ -259,10 +486,16 @@ func (r *Runtime) loadModule(key string, inline *string, done func([]string, err
 	received := func(resp resource.Response, err error) {
 		if err == nil {
 			q.bytes += len(resp.Body)
-			if q.bytes > 16<<20 {
+			if q.bytes > maxDocumentScriptBytes {
 				err = errors.New("module byte limit exceeded")
 			} else {
 				m.dependencies, err = r.compileModule(key, resp)
+				if err == nil && resp.URL != nil {
+					finalName := resp.URL.String()
+					if finalName != "" && finalName != key && q.sources[finalName] == nil {
+						q.sources[finalName] = m
+					}
+				}
 			}
 		}
 		m.ready, m.err = true, err
@@ -277,7 +510,11 @@ func (r *Runtime) loadModule(key string, inline *string, done func([]string, err
 		return
 	}
 	if err == nil {
-		_, err = r.request(u, "GET", "", true, received)
+		if r.opts.Page.Router != nil && r.opts.Page.Session != nil {
+			_, err = r.requestBroker(u, "GET", "", policy.ResourceScript, policy.CORSModeCORS, creds, false, received)
+		} else {
+			_, err = r.request(u, "GET", "", true, received)
+		}
 	}
 	if err != nil {
 		received(resource.Response{}, err)
@@ -302,7 +539,7 @@ func (r *Runtime) compileModule(key string, resp resource.Response) ([]string, e
 		if len(raw) < 2 {
 			continue
 		}
-		dep, err := resolveModule(name, string(raw[1:len(raw)-1]))
+		dep, err := r.resolveModule(name, string(raw[1:len(raw)-1]))
 		if err != nil {
 			return nil, err
 		}
@@ -316,11 +553,14 @@ func (r *Runtime) compileModule(key string, resp resource.Response) ([]string, e
 		return nil, err
 	}
 	r.page.modules[key] = mod
+	if name != "" && name != key {
+		r.page.modules[name] = mod
+	}
 	return deps, nil
 }
 
 func (r *Runtime) lookupModule(_ context.Context, req ekuma.ModuleRequest) (*ekuma.Module, error) {
-	key, err := resolveModule(req.ReferrerName, req.Specifier)
+	key, err := r.resolveModule(req.ReferrerName, req.Specifier)
 	if err != nil {
 		return nil, err
 	}

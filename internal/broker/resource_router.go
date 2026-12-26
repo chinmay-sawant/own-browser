@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,18 +15,20 @@ import (
 const MaxRedirects = 10
 
 var (
-	ErrTooManyRedirects = errors.New("broker: redirect limit exceeded")
-	ErrMissingLocation  = errors.New("broker: redirect missing Location header")
+	ErrTooManyRedirects  = errors.New("broker: redirect limit exceeded")
+	ErrMissingLocation   = errors.New("broker: redirect missing Location header")
+	ErrInvalidScriptMIME = errors.New("broker: invalid script MIME type")
 )
 
 // FetchRequest is a renderer subresource request routed through the browser broker (P09.09).
 type FetchRequest struct {
-	URL         string                 `json:"url"`
-	Method      string                 `json:"method,omitempty"`
-	Kind        policy.ResourceKind    `json:"kind"`
-	Mode        policy.CORSMode        `json:"mode,omitempty"`
-	Credentials policy.CredentialsMode `json:"credentials,omitempty"`
-	Headers     http.Header            `json:"headers,omitempty"`
+	URL             string                 `json:"url"`
+	Method          string                 `json:"method,omitempty"`
+	Kind            policy.ResourceKind    `json:"kind"`
+	Mode            policy.CORSMode        `json:"mode,omitempty"`
+	Credentials     policy.CredentialsMode `json:"credentials,omitempty"`
+	Headers         http.Header            `json:"headers,omitempty"`
+	AllowOpaqueBody bool                   `json:"allow_opaque_body,omitempty"`
 }
 
 // FetchResponse is the policy-filtered response returned by the broker.
@@ -35,6 +38,7 @@ type FetchResponse struct {
 	Headers           http.Header              `json:"headers,omitempty"`
 	Body              []byte                   `json:"body,omitempty"`
 	Opaque            bool                     `json:"opaque"`
+	OpaqueBody        []byte                   `json:"opaque_body,omitempty"`
 	RedirectCount     int                      `json:"redirect_count"`
 	SecurityIndicator policy.SecurityIndicator `json:"security_indicator"`
 }
@@ -95,7 +99,10 @@ func (rr *ResourceRouter) Fetch(ctx context.Context, sess *DocumentSession, req 
 			return FetchResponse{}, err
 		}
 
-		// 1. Reapply destination policy on every hop (mixed content + CSP).
+		// 1. Reapply destination policy on every hop (upgrade-insecure-requests + mixed content + CSP).
+		if sess.CSP != nil {
+			currentURL = sess.CSP.UpgradeURL(currentURL)
+		}
 		if err := policy.CheckMixedContent(sess.OriginURL, currentURL, req.Kind); err != nil {
 			return FetchResponse{}, err
 		}
@@ -127,8 +134,18 @@ func (rr *ResourceRouter) Fetch(ctx context.Context, sess *DocumentSession, req 
 			}
 		}
 
-		// 3. Execute single hop.
-		rawResp, err := rr.transport(ctx, method, currentURL, req.Headers)
+		// 3. Execute single hop, ensuring Origin is set on cross-origin CORS requests.
+		hopHeaders := cloneHeaders(req.Headers)
+		if mode == policy.CORSModeCORS && sess.OriginURL != nil && !sameOrigin(sess.OriginURL, currentURL) {
+			if hopHeaders.Get("Origin") == "" {
+				originVal := sess.OriginKey
+				if originVal == "" {
+					originVal = canonicalOriginKey(sess.OriginURL)
+				}
+				hopHeaders.Set("Origin", originVal)
+			}
+		}
+		rawResp, err := rr.transport(ctx, method, currentURL, hopHeaders)
 		if err != nil {
 			return FetchResponse{}, err
 		}
@@ -176,12 +193,35 @@ func (rr *ResourceRouter) Fetch(ctx context.Context, sess *DocumentSession, req 
 			return FetchResponse{}, err
 		}
 
+		// 7. Validate JavaScript MIME type for script responses.
+		if req.Kind == policy.ResourceScript {
+			if err := validateScriptMIME(rawResp.Headers, mode); err != nil {
+				return FetchResponse{}, err
+			}
+		}
+
+		var (
+			statusCode = filtered.StatusCode
+			respHdrs   = filtered.Headers
+			respBody   = filtered.Body
+			opaqueBody []byte
+		)
+		if filtered.Opaque {
+			statusCode = 0
+			respHdrs = nil
+			respBody = nil
+			if req.AllowOpaqueBody && req.Kind == policy.ResourceScript {
+				opaqueBody = rawResp.Body
+			}
+		}
+
 		return FetchResponse{
 			FinalURL:          currentURL.String(),
-			StatusCode:        filtered.StatusCode,
-			Headers:           filtered.Headers,
-			Body:              filtered.Body,
+			StatusCode:        statusCode,
+			Headers:           respHdrs,
+			Body:              respBody,
 			Opaque:            filtered.Opaque,
+			OpaqueBody:        opaqueBody,
 			RedirectCount:     hop,
 			SecurityIndicator: ind,
 		}, nil
@@ -237,6 +277,65 @@ func isRedirectStatus(code int) bool {
 		http.StatusSeeOther,
 		http.StatusTemporaryRedirect,
 		http.StatusPermanentRedirect:
+		return true
+	default:
+		return false
+	}
+}
+
+func cloneHeaders(h http.Header) http.Header {
+	if h == nil {
+		return make(http.Header)
+	}
+	return h.Clone()
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	oa, errA := policy.OriginFromURL(a)
+	ob, errB := policy.OriginFromURL(b)
+	return errA == nil && errB == nil && oa == ob
+}
+
+func validateScriptMIME(headers http.Header, mode policy.CORSMode) error {
+	rawCT := strings.TrimSpace(headers.Get("Content-Type"))
+	if rawCT == "" {
+		nosniff := strings.EqualFold(strings.TrimSpace(headers.Get("X-Content-Type-Options")), "nosniff")
+		if nosniff || mode == policy.CORSModeCORS {
+			return fmt.Errorf("%w: missing Content-Type", ErrInvalidScriptMIME)
+		}
+		return nil
+	}
+	mediaType, _, err := mime.ParseMediaType(rawCT)
+	if err != nil {
+		return fmt.Errorf("%w: malformed Content-Type %q", ErrInvalidScriptMIME, rawCT)
+	}
+	if !isJavaScriptMIME(mediaType) {
+		return fmt.Errorf("%w: %q", ErrInvalidScriptMIME, mediaType)
+	}
+	return nil
+}
+
+func isJavaScriptMIME(mediaType string) bool {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "text/javascript",
+		"application/javascript",
+		"application/x-javascript",
+		"text/ecmascript",
+		"application/ecmascript",
+		"text/javascript1.0",
+		"text/javascript1.1",
+		"text/javascript1.2",
+		"text/javascript1.3",
+		"text/javascript1.4",
+		"text/javascript1.5",
+		"text/jscript",
+		"text/livescript",
+		"text/x-ecmascript",
+		"text/x-javascript",
+		"application/x-ecmascript":
 		return true
 	default:
 		return false

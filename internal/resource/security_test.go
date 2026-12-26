@@ -394,3 +394,140 @@ func TestClientNewBrokerRouterEnforcesPoliciesAcrossRedirects(t *testing.T) {
 		t.Fatalf("expected resource.ErrDestination on redirect to 127.0.0.1, got %v", err)
 	}
 }
+
+func TestIsJavaScriptMIME(t *testing.T) {
+	valid := []string{
+		"text/javascript",
+		"application/javascript",
+		"application/x-javascript",
+		"text/ecmascript",
+		"application/ecmascript",
+		"text/javascript1.0",
+		"text/javascript1.1",
+		"text/javascript1.2",
+		"text/javascript1.3",
+		"text/javascript1.4",
+		"text/javascript1.5",
+		"text/jscript",
+		"text/livescript",
+		"text/x-ecmascript",
+		"text/x-javascript",
+		"application/x-ecmascript",
+		"  TEXT/JAVASCRIPT  ",
+		"Application/JavaScript",
+	}
+	for _, mt := range valid {
+		if !resource.IsJavaScriptMIME(mt) {
+			t.Errorf("IsJavaScriptMIME(%q) = false, want true", mt)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"text/html",
+		"application/json",
+		"text/plain",
+		"text/css",
+		"image/png",
+		"application/octet-stream",
+		"text/javascript2.0",
+	}
+	for _, mt := range invalid {
+		if resource.IsJavaScriptMIME(mt) {
+			t.Errorf("IsJavaScriptMIME(%q) = true, want false", mt)
+		}
+	}
+}
+
+func TestKindScriptAndBrokerScriptBodyCap(t *testing.T) {
+	if got := resource.KindScript.String(); got != "script" {
+		t.Fatalf("KindScript.String() = %q, want %q", got, "script")
+	}
+
+	bigJS := strings.Repeat("a", (2<<20)+1)
+	okJS := "console.log('ok');"
+	bigJSON := strings.Repeat("b", (2<<20)+1024)
+
+	client := resource.NewClientWithTransport(roundTrip(func(r *http.Request) (*http.Response, error) {
+		tlsState := &tls.ConnectionState{}
+		switch r.URL.String() {
+		case "https://a.test/app.js":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/javascript; charset=utf-8"}},
+				Body:       io.NopCloser(strings.NewReader("\xef\xbb\xbf" + okJS)),
+				TLS:        tlsState,
+				Request:    r,
+			}, nil
+		case "https://a.test/bad.js":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/html"}},
+				Body:       io.NopCloser(strings.NewReader("<html></html>")),
+				TLS:        tlsState,
+				Request:    r,
+			}, nil
+		case "https://a.test/huge.js":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/javascript"}},
+				Body:       io.NopCloser(strings.NewReader(bigJS)),
+				TLS:        tlsState,
+				Request:    r,
+			}, nil
+		case "https://a.test/data.json":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(bigJSON)),
+				TLS:        tlsState,
+				Request:    r,
+			}, nil
+		default:
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": {"text/plain"}},
+				Body:       io.NopCloser(strings.NewReader("not found")),
+				TLS:        tlsState,
+				Request:    r,
+			}, nil
+		}
+	}))
+
+	// FetchAsset with KindScript strips UTF-8 BOM and validates JS MIME.
+	assetResp, err := client.FetchAsset(t.Context(), mustURL(t, "https://a.test/app.js"), resource.KindScript, 1024)
+	if err != nil || string(assetResp.Body) != okJS {
+		t.Fatalf("FetchAsset KindScript: got resp=%+v err=%v", assetResp, err)
+	}
+	if _, err := client.FetchAsset(t.Context(), mustURL(t, "https://a.test/bad.js"), resource.KindScript, 1024); !errors.Is(err, resource.ErrAssetMIME) {
+		t.Fatalf("FetchAsset KindScript non-JS MIME: got %v, want ErrAssetMIME", err)
+	}
+
+	// NewBrokerRouter enforces 2 MiB body cap for JS responses while keeping 8 MiB maxBody for non-JS.
+	router := client.NewBrokerRouter()
+	b := broker.New(router)
+	originA := mustURL(t, "https://a.test/")
+	csp, err := policy.ParseCSP("default-src 'self'; script-src 'self'; connect-src 'self'")
+	if err != nil {
+		t.Fatalf("ParseCSP: %v", err)
+	}
+	sess, err := b.AssignDocument("tab-cap", originA, csp)
+	if err != nil {
+		t.Fatalf("AssignDocument: %v", err)
+	}
+
+	if _, err := router.Fetch(t.Context(), sess, broker.FetchRequest{
+		URL:  "https://a.test/huge.js",
+		Kind: policy.ResourceScript,
+	}); !errors.Is(err, resource.ErrAssetTooLarge) {
+		t.Fatalf("expected ErrAssetTooLarge for >2MiB JS script, got %v", err)
+	}
+
+	jsonResp, err := router.Fetch(t.Context(), sess, broker.FetchRequest{
+		URL:  "https://a.test/data.json",
+		Kind: policy.ResourceFetch,
+	})
+	if err != nil || len(jsonResp.Body) != len(bigJSON) {
+		t.Fatalf("expected >2MiB non-JS JSON to fit within 8MiB maxBody, got len=%d err=%v", len(jsonResp.Body), err)
+	}
+}
