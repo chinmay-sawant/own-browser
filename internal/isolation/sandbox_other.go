@@ -1,8 +1,9 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package isolation
 
 import (
+	"context"
 	"os/exec"
 	"runtime"
 )
@@ -23,6 +24,10 @@ func configureChildCmd(cmd *exec.Cmd, cfg SandboxConfig) {
 	if cfg.WorkDir != "" {
 		cmd.Dir = cfg.WorkDir
 	}
+}
+
+func startChildProcess(ctx context.Context, cmd *exec.Cmd, cfg SandboxConfig) (childProcess, error) {
+	return nil, ErrSandboxUnavailable
 }
 
 func killChildProcessGroup(pid int) {}

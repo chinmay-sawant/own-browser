@@ -52,6 +52,12 @@ type SandboxCapabilities struct {
 	EnvStripped       bool
 	FDHygiene         bool
 	NetworkNamespace  bool
+	Seccomp           bool
+	Landlock          bool
+	AppContainer      bool
+	JobObject         bool
+	FilesystemBlocked bool
+	NetworkBlocked    bool
 	UnavailableReason string
 }
 

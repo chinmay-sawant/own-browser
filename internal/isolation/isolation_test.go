@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,6 +26,32 @@ type childAuditReport struct {
 	InheritedBadFD bool   `json:"inherited_bad_fd"`
 	OpenFDCount    int    `json:"open_fd_count"`
 	LimitApplyErr  string `json:"limit_apply_err"`
+}
+
+type childSandboxProbeReport struct {
+	LimitApplyErr            string `json:"limit_apply_err"`
+	ReadEtcPasswdErr         string `json:"read_etc_passwd_err"`
+	ReadEtcPasswdPermDenied  bool   `json:"read_etc_passwd_perm_denied"`
+	ReadParentFileErr        string `json:"read_parent_file_err"`
+	ReadParentFilePermDenied bool   `json:"read_parent_file_perm_denied"`
+	WriteTempFileErr         string `json:"write_temp_file_err"`
+	WriteTempFilePermDenied  bool   `json:"write_temp_file_perm_denied"`
+	DialTCPErr               string `json:"dial_tcp_err"`
+	DialTCPPermDenied        bool   `json:"dial_tcp_perm_denied"`
+	ListenTCPErr             string `json:"listen_tcp_err"`
+	ListenTCPPermDenied      bool   `json:"listen_tcp_perm_denied"`
+	DialUDPErr               string `json:"dial_udp_err"`
+	DialUDPPermDenied        bool   `json:"dial_udp_perm_denied"`
+	ListenUDPErr             string `json:"listen_udp_err"`
+	ListenUDPPermDenied      bool   `json:"listen_udp_perm_denied"`
+	ExecTrueErr              string `json:"exec_true_err"`
+}
+
+func isKernelPermDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) || os.IsPermission(err)
 }
 
 // TestIsolationChildHelper is the re-exec'd subprocess entrypoint for isolation tests.
@@ -40,18 +69,7 @@ func TestIsolationChildHelper(t *testing.T) {
 		_, hasSecret := os.LookupEnv("OWN_BROWSER_FAKE_SECRET")
 		_, hasPath := os.LookupEnv("PATH")
 		_, shErr := exec.LookPath("sh")
-		badFDPath := os.Getenv("OWN_BROWSER_FORBIDDEN_FILE")
-		inheritedBadFD := false
-		fdCount := 0
-		if entries, err := os.ReadDir("/proc/self/fd"); err == nil {
-			fdCount = len(entries)
-			for _, e := range entries {
-				target, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name()))
-				if err == nil && badFDPath != "" && target == badFDPath {
-					inheritedBadFD = true
-				}
-			}
-		}
+		fdCount, inheritedBadFD := checkExtraFDs()
 		rep := childAuditReport{
 			NoNewPrivs:     noNewPrivs,
 			HasSecretEnv:   hasSecret,
@@ -67,6 +85,65 @@ func TestIsolationChildHelper(t *testing.T) {
 		}
 		raw, _ := json.Marshal(rep)
 		_ = broker.WriteControl(os.Stdout, raw)
+		os.Exit(0)
+
+	case "sandbox_probe":
+		rep := childSandboxProbeReport{}
+		if limitErr != nil {
+			rep.LimitApplyErr = limitErr.Error()
+		}
+
+		if _, err := os.ReadFile("/etc/passwd"); err != nil {
+			rep.ReadEtcPasswdErr = err.Error()
+			rep.ReadEtcPasswdPermDenied = isKernelPermDenied(err)
+		}
+		if parentFile := os.Getenv("OWN_BROWSER_PARENT_FILE"); parentFile != "" {
+			if _, err := os.ReadFile(parentFile); err != nil {
+				rep.ReadParentFileErr = err.Error()
+				rep.ReadParentFilePermDenied = isKernelPermDenied(err)
+			}
+		}
+		if tempDir := os.Getenv("OWN_BROWSER_TEMP_DIR"); tempDir != "" {
+			if err := os.WriteFile(filepath.Join(tempDir, "escape.txt"), []byte("escaped"), 0o600); err != nil {
+				rep.WriteTempFileErr = err.Error()
+				rep.WriteTempFilePermDenied = isKernelPermDenied(err)
+			}
+		}
+		if conn, err := net.DialTimeout("tcp", "127.0.0.1:80", 200*time.Millisecond); err != nil {
+			rep.DialTCPErr = err.Error()
+			rep.DialTCPPermDenied = isKernelPermDenied(err)
+		} else {
+			_ = conn.Close()
+		}
+		if ln, err := net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			rep.ListenTCPErr = err.Error()
+			rep.ListenTCPPermDenied = isKernelPermDenied(err)
+		} else {
+			_ = ln.Close()
+		}
+		if conn, err := net.DialTimeout("udp", "127.0.0.1:53", 200*time.Millisecond); err != nil {
+			rep.DialUDPErr = err.Error()
+			rep.DialUDPPermDenied = isKernelPermDenied(err)
+		} else {
+			_ = conn.Close()
+		}
+		if pc, err := net.ListenPacket("udp", "127.0.0.1:0"); err != nil {
+			rep.ListenUDPErr = err.Error()
+			rep.ListenUDPPermDenied = isKernelPermDenied(err)
+		} else {
+			_ = pc.Close()
+		}
+		if err := exec.Command("/bin/true").Run(); err != nil {
+			rep.ExecTrueErr = err.Error()
+		}
+
+		raw, _ := json.Marshal(rep)
+		_ = broker.WriteControl(os.Stdout, raw)
+
+		// Verify framed IPC over inherited stdin/stdout still works after seccomp.
+		if msg, err := broker.ReadControl(os.Stdin); err == nil {
+			_ = broker.WriteControl(os.Stdout, msg)
+		}
 		os.Exit(0)
 
 	case "echo":
@@ -177,16 +254,18 @@ func TestChildEnvironmentFDHygieneAndNoNewPrivs(t *testing.T) {
 	sup := NewSupervisor(b, testChildFactory("audit"))
 	defer sup.CloseTab("tab-audit")
 
+	extraEnv := append([]string{
+		"OWN_BROWSER_TEST_MODE=audit",
+		"OWN_BROWSER_FORBIDDEN_FILE=" + secretPath,
+	}, forbiddenFileEnv(f)...)
+
 	origin, _ := url.Parse("https://a.test/")
 	mt, err := sup.LaunchTab(context.Background(), "tab-audit", origin, nil, SandboxConfig{
 		CPUSeconds:      5,
 		MaxOpenFiles:    64,
 		WatchdogTimeout: 5 * time.Second,
 		WorkDir:         t.TempDir(),
-		ExtraEnv: []string{
-			"OWN_BROWSER_TEST_MODE=audit",
-			"OWN_BROWSER_FORBIDDEN_FILE=" + secretPath,
-		},
+		ExtraEnv:        extraEnv,
 	})
 	if err != nil {
 		t.Fatalf("LaunchTab: %v", err)
@@ -418,5 +497,94 @@ func TestFailClosedWhenSandboxUnavailable(t *testing.T) {
 	st2, _, _, _ := reloaded.Snapshot()
 	if st2 != TabStateRestricted || sup.Mode() != ModeRestricted {
 		t.Fatalf("expected fail-closed ModeRestricted on reload, got tab=%s mode=%s", st2, sup.Mode())
+	}
+}
+
+func TestLinuxKernelSandboxBlocksFilesystemNetworkAndExec(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux kernel seccomp/Landlock sandbox test")
+	}
+
+	caps, err := ProbeSandbox(SandboxConfig{})
+	if err != nil {
+		t.Fatalf("ProbeSandbox: %v", err)
+	}
+	if !caps.Available || !caps.Seccomp || !caps.FilesystemBlocked || !caps.NetworkBlocked || !caps.NoNewPrivs || !caps.RLimits {
+		t.Fatalf("unexpected Linux sandbox capabilities: %+v", caps)
+	}
+
+	tempDir := t.TempDir()
+	parentFile := filepath.Join(tempDir, "parent-secret.txt")
+	if err := os.WriteFile(parentFile, []byte("top-secret-host-data"), 0o600); err != nil {
+		t.Fatalf("write parent temp file: %v", err)
+	}
+
+	b := broker.New(nil)
+	sup := NewSupervisor(b, testChildFactory("sandbox_probe"))
+	defer sup.CloseTab("tab-seccomp")
+
+	origin, _ := url.Parse("https://untrusted.test/")
+	mt, err := sup.LaunchTab(context.Background(), "tab-seccomp", origin, nil, SandboxConfig{
+		CPUSeconds:      5,
+		MaxOpenFiles:    64,
+		WatchdogTimeout: 5 * time.Second,
+		WorkDir:         tempDir,
+		ExtraEnv: []string{
+			"OWN_BROWSER_TEST_MODE=sandbox_probe",
+			"OWN_BROWSER_PARENT_FILE=" + parentFile,
+			"OWN_BROWSER_TEMP_DIR=" + tempDir,
+		},
+	})
+	if err != nil {
+		t.Fatalf("LaunchTab: %v", err)
+	}
+
+	raw, err := mt.ReadControl()
+	if err != nil {
+		t.Fatalf("ReadControl sandbox probe report: %v", err)
+	}
+	var rep childSandboxProbeReport
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatalf("unmarshal sandbox probe report: %v", err)
+	}
+
+	if rep.LimitApplyErr != "" {
+		t.Fatalf("ApplyChildLimits failed in child: %s", rep.LimitApplyErr)
+	}
+	if rep.ReadEtcPasswdErr == "" || !rep.ReadEtcPasswdPermDenied {
+		t.Fatalf("expected /etc/passwd read to be blocked with EPERM/EACCES, got err=%q permDenied=%v", rep.ReadEtcPasswdErr, rep.ReadEtcPasswdPermDenied)
+	}
+	if rep.ReadParentFileErr == "" || !rep.ReadParentFilePermDenied {
+		t.Fatalf("expected parent temp file read to be blocked with EPERM/EACCES, got err=%q permDenied=%v", rep.ReadParentFileErr, rep.ReadParentFilePermDenied)
+	}
+	if rep.WriteTempFileErr == "" || !rep.WriteTempFilePermDenied {
+		t.Fatalf("expected temp dir file write to be blocked with EPERM/EACCES, got err=%q permDenied=%v", rep.WriteTempFileErr, rep.WriteTempFilePermDenied)
+	}
+	if _, err := os.Stat(filepath.Join(tempDir, "escape.txt")); !os.IsNotExist(err) {
+		t.Fatalf("sandboxed child unexpectedly created escape.txt (stat err=%v)", err)
+	}
+	if rep.DialTCPErr == "" || !rep.DialTCPPermDenied {
+		t.Fatalf("expected TCP dial to be blocked with EPERM/EACCES, got err=%q permDenied=%v", rep.DialTCPErr, rep.DialTCPPermDenied)
+	}
+	if rep.ListenTCPErr == "" || !rep.ListenTCPPermDenied {
+		t.Fatalf("expected TCP listen to be blocked with EPERM/EACCES, got err=%q permDenied=%v", rep.ListenTCPErr, rep.ListenTCPPermDenied)
+	}
+	if rep.DialUDPErr == "" || !rep.DialUDPPermDenied {
+		t.Fatalf("expected UDP dial to be blocked with EPERM/EACCES, got err=%q permDenied=%v", rep.DialUDPErr, rep.DialUDPPermDenied)
+	}
+	if rep.ListenUDPErr == "" || !rep.ListenUDPPermDenied {
+		t.Fatalf("expected UDP listen to be blocked with EPERM/EACCES, got err=%q permDenied=%v", rep.ListenUDPErr, rep.ListenUDPPermDenied)
+	}
+	if rep.ExecTrueErr == "" {
+		t.Fatal("expected exec.Command(\"/bin/true\").Run() to fail in sandboxed child")
+	}
+
+	// Confirm stdin/stdout framed IPC still works while kernel sandbox is active.
+	if err := mt.SendControl([]byte("ipc-still-works-under-seccomp")); err != nil {
+		t.Fatalf("SendControl after seccomp: %v", err)
+	}
+	echoed, err := mt.ReadControl()
+	if err != nil || string(echoed) != "ipc-still-works-under-seccomp" {
+		t.Fatalf("ReadControl echo after seccomp: got %q err=%v", echoed, err)
 	}
 }

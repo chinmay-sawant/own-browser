@@ -11,6 +11,7 @@ import (
 
 	browser "github.com/chinmay-sawant/own-browser"
 	"github.com/chinmay-sawant/own-browser/internal/navigation"
+	"github.com/chinmay-sawant/own-browser/internal/policy"
 	"github.com/chinmay-sawant/own-browser/internal/render"
 	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"golang.org/x/net/html"
@@ -68,7 +69,26 @@ func staticDocument(resp resource.Response, embedded bool) (navigation.Entry, re
 	if err != nil {
 		return navigation.Entry{}, resource.Discovery{}, errors.New("cannot parse HTML")
 	}
-	entry := navigation.Entry{URL: resp.URL, Status: resp.Status, Embedded: embedded}
+	var csp *policy.CSPPolicy
+	if cspHeaders := resp.Header.Values("Content-Security-Policy"); len(cspHeaders) > 0 {
+		csp, _ = policy.ParseCSPHeaders(cspHeaders)
+	}
+	security := policy.IndicatorInsecure
+	if embedded || (resp.URL != nil && strings.EqualFold(resp.URL.Scheme, "https")) {
+		security = policy.IndicatorSecure
+	}
+	entry := navigation.Entry{
+		URL:      resp.URL,
+		Status:   resp.Status,
+		Embedded: embedded,
+		CSP:      csp,
+		Security: security,
+	}
+	if csp != nil && !csp.Allow(policy.CSPDirectiveStyleSrc, resp.URL, nil, true) {
+		disc.Stylesheets = slices.DeleteFunc(disc.Stylesheets, func(s resource.StyleSlotSpec) bool {
+			return s.Inline
+		})
+	}
 	resolvePictureSources(doc)
 	var forms pageForms
 	if !embedded {
@@ -79,6 +99,7 @@ func staticDocument(resp resource.Response, embedded bool) (navigation.Entry, re
 		entry.Base = entry.URL
 	}
 	entry.Forms = forms.resolve(entry.Base, entry.URL)
+	entry.NewTabLinks = newTabLinks(doc, entry.Base)
 	if entry.Title == "" && entry.URL != nil {
 		entry.Title = entry.URL.Host
 	}
@@ -91,6 +112,26 @@ func staticDocument(resp resource.Response, embedded bool) (navigation.Entry, re
 	initialCSS = resource.RewriteCSS(initialCSS, entry.Base, nil)
 	entry.HTML = injectCSS(entry.BaseHTML, initialCSS)
 	return entry, disc, nil
+}
+
+// newTabLinks lists where the links marked target="_blank" lead.
+// shortcut: keyed by address, so an unmarked link to the same address opens a
+// new tab too. Telling them apart needs the renderer to report the element.
+func newTabLinks(root *html.Node, base *url.URL) map[string]bool {
+	links := map[string]bool{}
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "a" && strings.EqualFold(attrValue(n, "target"), "_blank") && hasAttribute(n, "href") {
+			if u, err := navigation.Resolve(base, attrValue(n, "href")); err == nil {
+				links[u.String()] = true
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return links
 }
 
 // resolvePictureSources writes the <picture> candidate discovery would fetch
@@ -172,6 +213,7 @@ func sanitizeStyleText(css string) string {
 }
 
 func stripActive(parent *html.Node, entry *navigation.Entry, keep map[*html.Node]bool) {
+	allowInlineStyle := entry.CSP == nil || entry.CSP.Allow(policy.CSPDirectiveStyleSrc, entry.URL, nil, true)
 	for n := parent.FirstChild; n != nil; {
 		next := n.NextSibling
 		if n.Type == html.ElementNode {
@@ -182,7 +224,7 @@ func stripActive(parent *html.Node, entry *navigation.Entry, keep map[*html.Node
 				}
 			}
 			if n.Data == "input" && keep[n] {
-				keepInput(n)
+				keepInput(n, allowInlineStyle)
 				n = next
 				continue
 			}
@@ -199,7 +241,11 @@ func stripActive(parent *html.Node, entry *navigation.Entry, keep map[*html.Node
 				if entry.Base == nil && n.Namespace == "" {
 					for _, a := range n.Attr {
 						if a.Key == "href" {
-							entry.Base, _ = navigation.Resolve(entry.URL, a.Val)
+							if baseURL, err := navigation.Resolve(entry.URL, a.Val); err == nil {
+								if entry.CSP == nil || entry.CSP.AllowBaseURI(entry.URL, baseURL) {
+									entry.Base = baseURL
+								}
+							}
 							break
 						}
 					}
@@ -248,11 +294,20 @@ func stripActive(parent *html.Node, entry *navigation.Entry, keep map[*html.Node
 					case "id", "class", "alt", "width", "height":
 						kept = append(kept, a)
 					case "style":
+						if !allowInlineStyle {
+							continue
+						}
 						a.Val = sanitizeInlineStyle(a.Val)
 						kept = append(kept, a)
 					case "src":
 						trimmed := strings.TrimSpace(chosenSrc)
 						if len(trimmed) >= 5 && strings.EqualFold(trimmed[:5], "data:") {
+							if entry.CSP != nil {
+								dataURL, err := url.Parse(trimmed)
+								if err != nil || !entry.CSP.Allow(policy.CSPDirectiveImgSrc, entry.URL, dataURL, false) {
+									continue
+								}
+							}
 							if safeURI, ok := sanitizeImgDataURI(trimmed, widthHint, heightHint); ok {
 								a.Val = safeURI
 								kept = append(kept, a)
@@ -265,6 +320,9 @@ func stripActive(parent *html.Node, entry *navigation.Entry, keep map[*html.Node
 						resolved, err := navigation.Resolve(base, trimmed)
 						if err != nil || (resolved.Scheme != "http" && resolved.Scheme != "https") {
 							continue
+						}
+						if entry.CSP != nil && entry.CSP.UpgradeInsecureRequests() {
+							resolved = entry.CSP.UpgradeURL(resolved)
 						}
 						a.Val = resolved.String()
 						kept = append(kept, a)
@@ -290,10 +348,13 @@ func stripActive(parent *html.Node, entry *navigation.Entry, keep map[*html.Node
 						continue
 					}
 					ref, err := url.Parse(strings.TrimSpace(a.Val))
-					if err != nil || (ref.IsAbs() && ref.Scheme != "http" && ref.Scheme != "https") {
+					if err != nil || (ref.IsAbs() && ref.Scheme != "http" && ref.Scheme != "https" && ref.Scheme != "mailto") {
 						continue
 					}
 				case "style":
+					if !allowInlineStyle {
+						continue
+					}
 					a.Val = sanitizeInlineStyle(a.Val)
 				case "src", "srcset", "srcdoc", "action", "formaction", "download", "ping":
 					continue
@@ -326,13 +387,16 @@ func keepDataAttr(a html.Attribute) bool {
 }
 
 // keepInput reduces a form's input to the attributes the renderer needs.
-func keepInput(n *html.Node) {
+func keepInput(n *html.Node, allowInlineStyle bool) {
 	kept := n.Attr[:0]
 	for _, a := range n.Attr {
 		switch a.Key {
 		case "id", "class", "type", "name", "value", "checked", "disabled", "placeholder", "maxlength", "size":
 			kept = append(kept, a)
 		case "style":
+			if !allowInlineStyle {
+				continue
+			}
 			a.Val = sanitizeInlineStyle(a.Val)
 			kept = append(kept, a)
 		}

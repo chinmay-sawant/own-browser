@@ -33,17 +33,18 @@ const (
 // Errors may be shown directly in the shell. Never format a transport error
 // here, since it can contain the full request URL or a redirect's credentials.
 var (
-	ErrAddress     = errors.New("invalid HTTP or HTTPS address")
-	ErrConnection  = errors.New("could not load the document")
-	ErrTLS         = errors.New("server certificate verification failed")
-	ErrDestination = errors.New("private or reserved destination blocked")
-	ErrDowngrade   = errors.New("insecure redirect from HTTPS blocked")
-	ErrRedirects   = errors.New("too many redirects")
-	ErrAttachment  = errors.New("downloads are not supported")
-	ErrMIME        = errors.New("expected an HTML document")
-	ErrCharset     = errors.New("unsupported or invalid text encoding")
-	ErrBody        = errors.New("document exceeds 8 MiB")
-	ErrCompression = errors.New("unsupported document compression")
+	ErrAddress      = errors.New("invalid HTTP or HTTPS address")
+	ErrConnection   = errors.New("could not load the document")
+	ErrTLS          = errors.New("server certificate verification failed")
+	ErrDestination  = errors.New("private or reserved destination blocked")
+	ErrDowngrade    = errors.New("insecure redirect from HTTPS blocked")
+	ErrRedirects    = errors.New("too many redirects")
+	ErrAttachment   = errors.New("this is a file, not a page")
+	ErrMIME         = errors.New("expected an HTML document")
+	ErrFormDownload = errors.New("downloads from form submissions are not supported")
+	ErrCharset      = errors.New("unsupported or invalid text encoding")
+	ErrBody         = errors.New("document exceeds 8 MiB")
+	ErrCompression  = errors.New("unsupported document compression")
 )
 
 type Response struct {
@@ -110,6 +111,8 @@ func redirect(req *http.Request, via []*http.Request) error {
 }
 
 // Load follows bounded redirects and accepts HTML regardless of HTTP status.
+// Inline images and plain text come back wrapped in a page, and other files
+// as a *Download error.
 // The document body is always UTF-8, even when the response used another charset.
 func (c *Client) Load(ctx context.Context, target *url.URL) (Response, error) {
 	u, err := destination(target)
@@ -129,25 +132,39 @@ func (c *Client) Load(ctx context.Context, target *url.URL) (Response, error) {
 		return Response{}, safeError(err)
 	}
 	defer resp.Body.Close()
+	attachment := false
 	for _, raw := range resp.Header.Values("Content-Disposition") {
 		disposition, _, err := mime.ParseMediaType(raw)
-		if err != nil || disposition != "inline" {
-			return Response{}, ErrAttachment
-		}
+		attachment = attachment || err != nil || disposition != "inline"
 	}
 	mediaType, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || mediaType != "text/html" || len(resp.Header.Values("Content-Type")) != 1 {
-		if resp.StatusCode >= 400 {
-			return Response{}, httpStatusError(resp.StatusCode)
-		}
-		return Response{}, ErrMIME
+	if err != nil || len(resp.Header.Values("Content-Type")) != 1 {
+		mediaType = ""
+	}
+	page := mediaType == "text/html" && !attachment
+	if !page && resp.StatusCode >= 400 {
+		return Response{}, httpStatusError(resp.StatusCode)
 	}
 	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
 		return Response{}, ErrCompression
 	}
-	body, err := decode(resp.Body, params["charset"])
-	if err != nil {
-		return Response{}, err
+	var body string
+	shown := false
+	if page {
+		if body, err = decode(resp.Body, params["charset"]); err != nil {
+			return Response{}, err
+		}
+	} else if !attachment {
+		body, shown = show(resp, mediaType, params["charset"])
+	}
+	if !page && !shown {
+		if req.Method != http.MethodGet {
+			return Response{}, ErrFormDownload
+		}
+		return Response{}, &Download{URL: resp.Request.URL, Name: fileName(resp), Size: resp.ContentLength}
+	}
+	if shown {
+		mediaType = "text/html"
 	}
 	if err := ctx.Err(); err != nil {
 		return Response{}, err

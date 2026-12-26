@@ -27,6 +27,15 @@ const (
 // CommandFactory constructs the exec.Cmd for a renderer child process.
 type CommandFactory func(ctx context.Context, cfg SandboxConfig) (*exec.Cmd, error)
 
+// childProcess is the OS-specific handle to a running sandboxed child process.
+type childProcess interface {
+	PID() int
+	Stdin() io.WriteCloser
+	Stdout() io.ReadCloser
+	Wait() error
+	Kill() error
+}
+
 // ManagedTab represents a tab supervised by Supervisor.
 type ManagedTab struct {
 	mu          sync.RWMutex
@@ -37,7 +46,7 @@ type ManagedTab struct {
 	PID         int
 	LastFrame   *FrameBuffer
 
-	cmd    *exec.Cmd
+	proc   childProcess
 	stdin  io.WriteCloser
 	stdout io.ReadCloser
 	cancel context.CancelFunc
@@ -157,22 +166,8 @@ func (s *Supervisor) LaunchTab(ctx context.Context, tabID string, originURL *url
 		s.broker.RevokeTab(tabID)
 		return nil, fmt.Errorf("isolation: build child command: %w", err)
 	}
-	configureChildCmd(cmd, cfg)
-
-	stdin, err := cmd.StdinPipe()
+	proc, err := startChildProcess(childCtx, cmd, cfg)
 	if err != nil {
-		cancel()
-		s.broker.RevokeTab(tabID)
-		return nil, fmt.Errorf("isolation: stdin pipe: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		s.broker.RevokeTab(tabID)
-		return nil, fmt.Errorf("isolation: stdout pipe: %w", err)
-	}
-
-	if err := cmd.Start(); err != nil {
 		cancel()
 		s.broker.RevokeTab(tabID)
 		return nil, fmt.Errorf("isolation: start child: %w", err)
@@ -182,10 +177,10 @@ func (s *Supervisor) LaunchTab(ctx context.Context, tabID string, originURL *url
 		TabID:   tabID,
 		State:   TabStateRunning,
 		Session: sess,
-		PID:     cmd.Process.Pid,
-		cmd:     cmd,
-		stdin:   stdin,
-		stdout:  stdout,
+		PID:     proc.PID(),
+		proc:    proc,
+		stdin:   proc.Stdin(),
+		stdout:  proc.Stdout(),
 		cancel:  cancel,
 		done:    make(chan struct{}),
 	}
@@ -238,7 +233,7 @@ func (s *Supervisor) CloseTab(tabID string) {
 	}
 
 	mt.mu.Lock()
-	pid := mt.PID
+	proc := mt.proc
 	cancel := mt.cancel
 	stdin := mt.stdin
 	done := mt.done
@@ -250,8 +245,8 @@ func (s *Supervisor) CloseTab(tabID string) {
 	if cancel != nil {
 		cancel()
 	}
-	if pid > 0 {
-		killChildProcessGroup(pid)
+	if proc != nil {
+		_ = proc.Kill()
 	}
 	if done != nil {
 		select {
@@ -266,7 +261,7 @@ func (s *Supervisor) watchChild(mt *ManagedTab, timeout time.Duration) {
 
 	waitCh := make(chan error, 1)
 	go func() {
-		waitCh <- mt.cmd.Wait()
+		waitCh <- mt.proc.Wait()
 	}()
 
 	var timer *time.Timer
@@ -284,7 +279,7 @@ func (s *Supervisor) watchChild(mt *ManagedTab, timeout time.Duration) {
 	case exitErr = <-waitCh:
 	case <-timerCh:
 		timedOut = true
-		killChildProcessGroup(mt.PID)
+		_ = mt.proc.Kill()
 		exitErr = <-waitCh
 	}
 

@@ -50,6 +50,17 @@ func markForms(doc *html.Node) pageForms {
 				}
 			case "input", "textarea", "select", "button":
 				field, ok := formField(n)
+				// Sites open menus with a checkbox or radio outside any form and
+				// CSS :checked, so those stay too. They are never submitted.
+				if form < 0 && n.Data == "input" && (field.Type == "checkbox" || field.Type == "radio") && count < maxFormFields {
+					count++
+					id := prefix + strconv.Itoa(count)
+					if old := attrValue(n, "id"); old != "" {
+						renamed[old] = id
+					}
+					setAttribute(n, "id", id)
+					p.keep[n] = true
+				}
 				if form >= 0 && ok && count < maxFormFields {
 					count++
 					field.ID = prefix + strconv.Itoa(count)
@@ -200,6 +211,11 @@ func (h *browserHost) submitForm(ctx context.Context, f navigation.Form, submitt
 	current, ok := h.history.Current()
 	if !ok || f.Action == nil {
 		h.message = "this form cannot be submitted"
+		h.syncChrome(ctx)
+		return
+	}
+	if current.CSP != nil && !current.CSP.AllowFormAction(current.URL, f.Action) {
+		h.message = "Form submission blocked by Content-Security-Policy"
 		h.syncChrome(ctx)
 		return
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/chinmay-sawant/own-browser/internal/bench"
+	"github.com/chinmay-sawant/own-browser/internal/renderer"
 	"github.com/chinmay-sawant/own-browser/internal/shell"
 )
 
@@ -52,7 +53,24 @@ func startPprof(ctx context.Context, addr string) {
 	}()
 }
 
+func isRendererProcess(args []string) bool {
+	for _, arg := range args {
+		if arg == renderer.RendererFlag || arg == "-renderer" {
+			return true
+		}
+	}
+	return false
+}
+
 func main() {
+	if isRendererProcess(os.Args[1:]) {
+		if err := renderer.Run(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "own-browser renderer:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
 	configureGC()
 	dev := flag.Bool("dev", false, "open the developer tools dock at startup")
 	perf := flag.Bool("perf", true, "enable pipeline sampling for the devtools Frame tab")

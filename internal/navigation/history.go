@@ -5,6 +5,7 @@ import (
 	"net/url"
 
 	browser "github.com/chinmay-sawant/own-browser"
+	"github.com/chinmay-sawant/own-browser/internal/policy"
 )
 
 // Entry holds the final response URL and the document's effective link base.
@@ -20,6 +21,12 @@ type Entry struct {
 	State       string
 	// Forms describes the page's forms, which the shell submits itself.
 	Forms []Form
+	// NewTabLinks holds the addresses of links with target="_blank".
+	NewTabLinks map[string]bool
+	// CSP holds the parsed Content-Security-Policy for the document, if any.
+	CSP *policy.CSPPolicy
+	// Security records the browser's trusted security indicator for the document.
+	Security policy.SecurityIndicator
 }
 
 // Form is one form of a static page.

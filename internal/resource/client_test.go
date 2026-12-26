@@ -91,8 +91,8 @@ func TestResponsePolicy(t *testing.T) {
 		{"UTF-16 LE BOM", "text/html", "", "\xff\xfeA\x00", "A", nil},
 		{"UTF-16 BE BOM", "text/html", "", "\xfe\xff\x00B", "B", nil},
 		{"unsupported charset", "text/html; charset=nosuchencoding", "", "", "", ErrCharset},
-		{"unsupported MIME", "image/png", "", "", "", ErrMIME},
-		{"absent MIME", "", "", "", "", ErrMIME},
+		{"binary file", "application/pdf", "", "", "", ErrAttachment},
+		{"absent MIME", "", "", "", "", ErrAttachment},
 		{"attachment", "text/html", "attachment; filename=page.html", "", "", ErrAttachment},
 		{"inline", "text/html", "inline", "kept", "kept", nil},
 	} {

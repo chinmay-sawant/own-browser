@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -10,8 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chinmay-sawant/own-browser/internal/isolation"
 	"github.com/chinmay-sawant/own-browser/internal/navigation"
+	"github.com/chinmay-sawant/own-browser/internal/policy"
 	"github.com/chinmay-sawant/own-browser/internal/render"
+	"github.com/chinmay-sawant/own-browser/internal/renderer"
 	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"github.com/chinmay-sawant/own-browser/internal/script"
 	"github.com/chinmay-sawant/own-browser/internal/session"
@@ -22,11 +26,13 @@ import (
 
 // RunOptions matches own-code's desktop window and DevTools flags.
 type RunOptions struct {
-	DevTools      bool
-	Perf          bool
-	DebugAddr     string
-	MaxFPS        int
-	WindowControl bool
+	DevTools       bool
+	Perf           bool
+	DebugAddr      string
+	MaxFPS         int
+	WindowControl  bool
+	SandboxFactory isolation.CommandFactory
+	DisableSandbox bool
 }
 
 // Run starts the desktop browser with default options.
@@ -41,6 +47,9 @@ func Run(ctx context.Context) error {
 // gets ownframe's built-in DevTools dock sidebar, text selection, idle pacing,
 // and optional DebugAddr pprof server — matching own-code.
 func RunWithOptions(ctx context.Context, opts RunOptions) error {
+	if !opts.DisableSandbox && opts.SandboxFactory == nil {
+		opts.SandboxFactory = renderer.CommandFactory()
+	}
 	h := newBrowserHost(ctx, opts)
 	defer h.close()
 
@@ -87,7 +96,8 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 func (h *browserHost) handlers() ownframe.Handlers {
 	return ownframe.Handlers{
 		Click: h.onClick, Submit: h.onSubmit, OpenLink: h.onOpenLink,
-		KeyDown: h.onKeyDown, KeyUp: h.onKeyUp, Change: h.onChange,
+		OpenLinkNewTab: h.onOpenLinkNewTab,
+		KeyDown:        h.onKeyDown, KeyUp: h.onKeyUp, Change: h.onChange,
 	}
 }
 
@@ -110,16 +120,29 @@ type browserHost struct {
 	// initiator is the page whose link is being followed, if any.
 	initiator *url.URL
 	// post is the body of the form being submitted, if it uses POST.
-	post          *string
+	post *string
+	// newTabKey reports that the key which sends a click to a new tab is down.
+	newTabKey func() bool
+	// offer is a question for the user, shown in the header until answered.
+	offer *offer
+	// downloadDir is where confirmed downloads go. saving counts those running.
+	downloadDir   string
+	saving        int
+	saved         chan string
 	results       chan result
 	assets        chan resource.Completion
 	assetDebounce time.Duration
+	sandbox       *tabSandbox
+	permissions   *policy.PermissionPolicy
 }
 
 func newBrowserHost(ctx context.Context, opts RunOptions) *browserHost {
 	prof, _ := session.OpenProfile(session.ProfileConfig{ID: 1, Ephemeral: true})
 	h := &browserHost{
 		ctx:           ctx,
+		newTabKey:     ctrlOrMetaDown,
+		downloadDir:   defaultDownloadDir(),
+		saved:         make(chan string, 8),
 		opts:          opts,
 		profile:       prof,
 		cache:         resource.NewHTTPCache(nil),
@@ -127,9 +150,13 @@ func newBrowserHost(ctx context.Context, opts RunOptions) *browserHost {
 		results:       make(chan result, 8),
 		assets:        make(chan resource.Completion, 64),
 		assetDebounce: 300 * time.Millisecond,
+		permissions:   policy.NewPermissionPolicy(),
 	}
 	if prof != nil && prof.Cookies != nil {
 		h.client.UseCookies(prof.Cookies)
+	}
+	if !opts.DisableSandbox && opts.SandboxFactory != nil {
+		h.sandbox = newTabSandbox(opts.SandboxFactory, h.client.NewBrokerRouter(), defaultTabSandboxConfig())
 	}
 	first := h.allocTab(false)
 	h.tabs = []*Tab{first}
@@ -138,11 +165,25 @@ func newBrowserHost(ctx context.Context, opts RunOptions) *browserHost {
 	return h
 }
 
+// CheckPermission evaluates a sensitive capability request for origin using the
+// host's default-deny permission policy.
+func (h *browserHost) CheckPermission(origin *url.URL, perm policy.Permission) policy.PermissionDecision {
+	if h == nil || h.permissions == nil {
+		return policy.PermissionDenied
+	}
+	return h.permissions.Check(origin, perm)
+}
+
 func (h *browserHost) close() {
+	tabIDs := make([]uint64, 0, len(h.tabs))
 	for _, t := range h.tabs {
+		tabIDs = append(tabIDs, t.ID)
 		t.close(h.page, h.profile)
 	}
 	h.tabs = nil
+	if h.sandbox != nil {
+		h.sandbox.closeAll(tabIDs)
+	}
 	if h.profile != nil {
 		_ = h.profile.Close()
 	}
@@ -175,6 +216,10 @@ func (h *browserHost) follow(href string) {
 	if !ok {
 		return
 	}
+	if u, err := url.Parse(href); err == nil && strings.EqualFold(u.Scheme, "mailto") {
+		h.offerAddress(h.ctx, u)
+		return
+	}
 	u, err := navigation.Resolve(current.Base, href)
 	if err != nil {
 		h.message = err.Error()
@@ -187,6 +232,7 @@ func (h *browserHost) follow(href string) {
 }
 
 func (h *browserHost) open(u *url.URL, embedded, reload bool) {
+	h.offer = nil
 	tab := h.Tab
 	tab.blank = false
 	tab.message = ""
@@ -212,6 +258,19 @@ func (h *browserHost) open(u *url.URL, embedded, reload bool) {
 		}
 		return
 	}
+	h.load(tab, u, embedded, reload)
+	h.syncChrome(h.ctx)
+}
+
+// load fetches u for tab. The result arrives on h.results.
+func (h *browserHost) load(tab *Tab, u *url.URL, embedded, reload bool) {
+	if h.sandbox != nil {
+		if reload {
+			_, _ = h.sandbox.retryTab(h.ctx, tab.ID, u, nil)
+		} else {
+			_, _ = h.sandbox.ensureTab(h.ctx, tab.ID, u, nil)
+		}
+	}
 	ctx, id := tab.history.Begin(h.ctx, reload)
 	ctx = resource.WithSite(ctx, h.initiator, true)
 	if h.post != nil {
@@ -232,7 +291,6 @@ func (h *browserHost) open(u *url.URL, embedded, reload bool) {
 		case <-ctx.Done():
 		}
 	}()
-	h.syncChrome(h.ctx)
 }
 
 func (h *browserHost) onClick(ctx context.Context, box ownframe.Box) error {
@@ -270,6 +328,15 @@ func (h *browserHost) onClick(ctx context.Context, box ownframe.Box) error {
 		h.syncChrome(ctx)
 	case "win-close":
 		h.page.Window().Close()
+	case "offer-yes":
+		if o := h.offer; o != nil {
+			h.offer = nil
+			o.accept(ctx)
+			h.syncChrome(ctx)
+		}
+	case "offer-no":
+		h.offer = nil
+		h.syncChrome(ctx)
 	case "tab-new":
 		h.OpenNewTab(ctx)
 	default:
@@ -320,12 +387,58 @@ func (h *browserHost) onSubmit(ctx context.Context) error {
 	return nil
 }
 
-func (h *browserHost) onOpenLink(_ context.Context, target *url.URL) error {
+func ctrlOrMetaDown() bool {
+	return ebiten.IsKeyPressed(ebiten.KeyControl) || ebiten.IsKeyPressed(ebiten.KeyMeta)
+}
+
+func (h *browserHost) onOpenLink(ctx context.Context, target *url.URL) error {
 	if target == nil {
 		return nil
 	}
-	h.follow(target.String())
+	current, ok := h.history.Current()
+	switch {
+	case ok && h.newTabKey():
+		h.openInNewTab(ctx, target, true)
+	case ok && current.NewTabLinks[target.String()]:
+		h.openInNewTab(ctx, target, false)
+	default:
+		h.follow(target.String())
+	}
 	return nil
+}
+
+// onOpenLinkNewTab takes a middle click on a link.
+func (h *browserHost) onOpenLinkNewTab(ctx context.Context, target *url.URL) error {
+	if target != nil {
+		h.openInNewTab(ctx, target, true)
+	}
+	return nil
+}
+
+// openInNewTab opens a web link in a new tab. A background tab loads while the
+// current page stays up. Other schemes are followed as an ordinary click.
+func (h *browserHost) openInNewTab(ctx context.Context, target *url.URL, background bool) {
+	current, ok := h.history.Current()
+	if !ok || (target.Scheme != "http" && target.Scheme != "https") {
+		h.follow(target.String())
+		return
+	}
+	embedded := current.Embedded && demoURL(target)
+	h.initiator = current.URL
+	if background {
+		tab := h.allocTab(false)
+		tab.addressText = target.String()
+		tab.hidden = true
+		h.tabs = append(h.tabs, tab)
+		h.load(tab, target, embedded, false)
+		h.syncChrome(ctx)
+		return
+	}
+	h.OpenNewTab(ctx)
+	_ = h.page.Form().Focus(ctx, "")
+	h.initiator = current.URL
+	h.open(target, embedded, false)
+	h.initiator = nil
 }
 
 func (h *browserHost) onKeyDown(ctx context.Context, key string) error {
@@ -407,6 +520,10 @@ func (h *browserHost) onTick(ctx context.Context) error {
 		select {
 		case res := <-h.results:
 			h.finish(ctx, res)
+		case message := <-h.saved:
+			h.saving--
+			h.message = message
+			h.syncChrome(ctx)
 		default:
 			goto drainAssets
 		}
@@ -414,6 +531,15 @@ func (h *browserHost) onTick(ctx context.Context) error {
 drainAssets:
 	h.drainAssets(ctx)
 	h.tickLive(ctx)
+	if h.sandbox != nil && h.Tab != nil {
+		if state, _, _ := h.sandbox.tabState(h.Tab.ID); state == isolation.TabStateCrashed {
+			const crashMsg = "Tab process crashed — reload to restart"
+			if h.Tab.message != crashMsg {
+				h.Tab.message = crashMsg
+				h.syncChrome(ctx)
+			}
+		}
+	}
 	h.scheduleFrame()
 	return nil
 }
@@ -427,6 +553,11 @@ func (h *browserHost) finish(ctx context.Context, res result) {
 		}
 	}
 	if tab == nil || !tab.history.Accepts(res.id) {
+		return
+	}
+	var download *resource.Download
+	if errors.As(res.err, &download) {
+		h.offerDownload(ctx, tab, download)
 		return
 	}
 	if res.err != nil {
@@ -448,6 +579,9 @@ func (h *browserHost) finish(ctx context.Context, res result) {
 		prevScroll = h.scrollY()
 	}
 	if tab.history.Commit(res.id, res.entry, prevScroll) {
+		if h.sandbox != nil && res.entry.URL != nil {
+			_, _ = h.sandbox.ensureTab(ctx, tab.ID, res.entry.URL, res.entry.CSP)
+		}
 		if tab == h.Tab {
 			h.showEntry(ctx, res.entry, res.disc)
 		} else {
@@ -462,11 +596,17 @@ func (h *browserHost) finish(ctx context.Context, res result) {
 			tab.addressText = res.entry.URL.String()
 			tab.bodyHTML, tab.pageCSS = splitHTMLBodyAndStyle(res.entry.HTML, res.entry.Base)
 			tab.scrollY = res.entry.Scroll
+			// Styles, images, and scripts start when the tab is first shown.
+			tab.unshown = &res
+			h.syncChrome(ctx)
 		}
 	}
 }
 
 func (h *browserHost) showEntry(ctx context.Context, entry navigation.Entry, disc resource.Discovery) {
+	if h.sandbox != nil && h.Tab != nil && entry.URL != nil {
+		_, _ = h.sandbox.ensureTab(ctx, h.Tab.ID, entry.URL, entry.CSP)
+	}
 	h.disposeLive()
 	h.cancelAssets()
 	h.assetGen++
@@ -502,7 +642,7 @@ func (h *browserHost) startHostAssets(entry navigation.Entry, disc resource.Disc
 		return
 	}
 	if !entry.Embedded {
-		fetcher = resource.SiteFetcher(fetcher, entry.URL)
+		fetcher = resource.PolicyFetcher(resource.SiteFetcher(fetcher, entry.URL), entry.URL, entry.CSP)
 	}
 	hasExternal := false
 	for _, s := range disc.Stylesheets {
@@ -533,6 +673,7 @@ func (h *browserHost) startHostAssets(entry navigation.Entry, disc resource.Disc
 		ctx:          ctx,
 		gen:          h.assetGen,
 		policy:       entry.URL.Scheme + "://" + entry.URL.Host,
+		csp:          entry.CSP,
 		baseURL:      baseURL,
 		baseHTML:     entry.BaseHTML,
 		lastGoodHTML: entry.HTML,
@@ -565,13 +706,14 @@ func (h *browserHost) startHostAssets(entry navigation.Entry, disc resource.Disc
 		if img.URL == nil {
 			continue
 		}
-		keyURL := img.URL.String()
+		imgURL := d.upgradeURL(img.URL)
+		keyURL := imgURL.String()
 		if seenImg[keyURL] {
 			continue
 		}
 		seenImg[keyURL] = true
 		d.inFlight++
-		d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindImage), img.URL, render.DefaultImageLimits.MaxBytes, d.out)
+		d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindImage), imgURL, render.DefaultImageLimits.MaxBytes, d.out)
 	}
 
 }
@@ -767,7 +909,15 @@ func (h *browserHost) composeHTML(bodyHTML, pageCSS string) string {
 	b.WriteString(`</div>`)
 
 	b.WriteString(`<div id="ob-bookmarks">`)
-	for i, bm := range bookmarks {
+	shownBookmarks := bookmarks
+	if o := h.offer; o != nil {
+		// A question takes the bookmarks' row until it is answered.
+		shownBookmarks = nil
+		b.WriteString(`<span class="ob-ask">` + html.EscapeString(o.text) + `</span>`)
+		b.WriteString(`<button id="ob-offer-yes" class="ob-bm" data-action="offer-yes" type="button">` + o.yes + `</button>`)
+		b.WriteString(`<button id="ob-offer-no" class="ob-bm" data-action="offer-no" type="button">Cancel</button>`)
+	}
+	for i, bm := range shownBookmarks {
 		idx := strconv.Itoa(i)
 		b.WriteString(`<button id="ob-bm-`)
 		b.WriteString(idx)
@@ -1009,6 +1159,10 @@ html, body { margin: 0; padding: 0; background: #ffffff; }
   line-height: 18px !important; cursor: pointer !important; white-space: nowrap !important;
 }
 #ob-chrome .ob-bm:hover { background: #cfe4f0 !important; border-color: #155c73 !important; color: #155c73 !important; }
+#ob-chrome .ob-ask {
+  flex: 0 1 auto !important; min-width: 0 !important; overflow: hidden !important; text-overflow: ellipsis !important;
+  color: #1f3343 !important; font-size: 11px !important; white-space: nowrap !important;
+}
 #ob-chrome .ob-status {
   flex: 0 1 auto !important; min-width: 0 !important; overflow: hidden !important; text-overflow: ellipsis !important;
   margin-left: auto !important; color: #5a7081 !important; font-size: 10px !important; white-space: nowrap !important;
@@ -1025,6 +1179,8 @@ html, body { margin: 0; padding: 0; background: #ffffff; }
   -webkit-mask: none !important;
   -webkit-mask-image: none !important;
 }
+/* Buttons that blend on hover or press would put the whole page in bitmap mode. */
+#ob-content *:hover, #ob-content *:focus, #ob-content *:active { mix-blend-mode: normal !important; }
 `
 
 const strictReplayContentCSS = `

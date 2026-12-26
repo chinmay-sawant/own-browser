@@ -146,6 +146,9 @@ func (c *Client) FetchAsset(ctx context.Context, target *url.URL, kind Kind, max
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", accept)
+	if origin := originHeaderFromContext(ctx); origin != "" {
+		req.Header.Set("Origin", origin)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return AssetResponse{}, safeError(err)

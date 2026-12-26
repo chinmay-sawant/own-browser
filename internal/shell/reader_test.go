@@ -343,7 +343,7 @@ func TestCoveredLink(t *testing.T) {
 }
 
 func TestBookmarkClicks(t *testing.T) {
-	const width = 960
+	const width = 1280
 	rects := bookmarkRects(width)
 	if len(rects) != len(bookmarks) {
 		t.Fatalf("got %d bookmark rects at width %d, want %d", len(rects), width, len(bookmarks))

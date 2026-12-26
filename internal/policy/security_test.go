@@ -274,6 +274,130 @@ func TestCSPDirectivesAndFailClosed(t *testing.T) {
 	}
 }
 
+func TestParseCSPHeadersIntersectionAndDirectives(t *testing.T) {
+	doc := mustParseURL(t, "https://a.test/page")
+	sameImg := mustParseURL(t, "https://a.test/logo.png")
+	cdnImg := mustParseURL(t, "https://cdn.example.test/pic.png")
+	otherImg := mustParseURL(t, "https://other.test/pic.png")
+
+	// Empty / whitespace headers return nil, nil
+	if pol, err := ParseCSPHeaders([]string{"", " ,  "}); err != nil || pol != nil {
+		t.Fatalf("expected nil policy for empty headers, got pol=%v err=%v", pol, err)
+	}
+
+	// Multiple headers + comma-separated policies intersect
+	pol, err := ParseCSPHeaders([]string{
+		"default-src 'self' https://cdn.example.test https://other.test, img-src 'self' https://cdn.example.test",
+		"img-src https://cdn.example.test; object-src 'none'; media-src 'self'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'self'; frame-ancestors 'none'; report-uri /csp; report-to default",
+	})
+	if err != nil {
+		t.Fatalf("ParseCSPHeaders: %v", err)
+	}
+	if pol == nil || !pol.Enforceable {
+		t.Fatalf("expected enforceable intersected policy, got %+v", pol)
+	}
+	if !pol.Allow(CSPDirectiveImgSrc, doc, cdnImg, false) {
+		t.Fatal("expected cdnImg allowed by intersection of all policies")
+	}
+	if pol.Allow(CSPDirectiveImgSrc, doc, sameImg, false) {
+		t.Fatal("expected sameImg denied because second header only allows cdn.example.test")
+	}
+	if pol.Allow(CSPDirectiveImgSrc, doc, otherImg, false) {
+		t.Fatal("expected otherImg denied by intersection")
+	}
+
+	// Unenforceable secondary policy fails closed for the entire set
+	badSet, err := ParseCSPHeaders([]string{
+		"default-src 'self'",
+		"script-src 'nonce-xyz'",
+	})
+	if err != nil {
+		t.Fatalf("ParseCSPHeaders badSet: %v", err)
+	}
+	if badSet.Enforceable {
+		t.Fatal("expected combined policy to be unenforceable when any policy is unenforceable")
+	}
+	if err := RequireEnforceableCSP(badSet); !errors.Is(err, ErrCSPUnenforceable) {
+		t.Fatalf("expected ErrCSPUnenforceable, got %v", err)
+	}
+	if err := AllowRemoteScript(badSet, doc, mustParseURL(t, "https://a.test/app.js")); !errors.Is(err, ErrCSPUnenforceable) {
+		t.Fatalf("expected ErrCSPUnenforceable for remote script, got %v", err)
+	}
+	if badSet.Allow(CSPDirectiveImgSrc, doc, sameImg, false) {
+		t.Fatal("expected Allow to fail closed on unenforceable policy set")
+	}
+}
+
+func TestCSPFormActionBaseURIAndUpgradeInsecureRequests(t *testing.T) {
+	doc := mustParseURL(t, "https://a.test/form")
+	sameTarget := mustParseURL(t, "https://a.test/submit")
+	otherTarget := mustParseURL(t, "https://b.test/submit")
+
+	// form-action and base-uri do NOT fall back to default-src
+	defaultNone, err := ParseCSP("default-src 'none'")
+	if err != nil {
+		t.Fatalf("ParseCSP: %v", err)
+	}
+	if !defaultNone.AllowFormAction(doc, otherTarget) {
+		t.Fatal("form-action must not fall back to default-src")
+	}
+	if !defaultNone.AllowBaseURI(doc, otherTarget) {
+		t.Fatal("base-uri must not fall back to default-src")
+	}
+
+	// Explicit form-action and base-uri with intersection
+	pol, err := ParseCSPHeaders([]string{
+		"form-action 'self' https://b.test; base-uri 'self'",
+		"form-action 'self'; upgrade-insecure-requests",
+	})
+	if err != nil {
+		t.Fatalf("ParseCSPHeaders: %v", err)
+	}
+	if !pol.AllowFormAction(doc, sameTarget) {
+		t.Fatal("expected same-origin form-action allowed")
+	}
+	if pol.AllowFormAction(doc, otherTarget) {
+		t.Fatal("expected cross-origin form-action blocked by second policy")
+	}
+	if !pol.AllowBaseURI(doc, sameTarget) {
+		t.Fatal("expected same-origin base-uri allowed")
+	}
+	if pol.AllowBaseURI(doc, otherTarget) {
+		t.Fatal("expected cross-origin base-uri blocked")
+	}
+
+	// Unenforceable policy fails closed on AllowFormAction and AllowBaseURI
+	badPol, _ := ParseCSP("script-src 'strict-dynamic'")
+	if badPol.AllowFormAction(doc, sameTarget) || badPol.AllowBaseURI(doc, sameTarget) {
+		t.Fatal("expected unenforceable policy to fail closed on form-action and base-uri")
+	}
+
+	// UpgradeInsecureRequests and UpgradeURL
+	if !pol.UpgradeInsecureRequests() {
+		t.Fatal("expected UpgradeInsecureRequests() to be true when set in extra policy")
+	}
+	if defaultNone.UpgradeInsecureRequests() {
+		t.Fatal("expected UpgradeInsecureRequests() to be false when absent")
+	}
+
+	upgraded := pol.UpgradeURL(mustParseURL(t, "http://a.test:80/style.css?v=1"))
+	if upgraded.String() != "https://a.test/style.css?v=1" {
+		t.Fatalf("expected upgraded URL without :80, got %q", upgraded.String())
+	}
+	upgradedPort := pol.UpgradeURL(mustParseURL(t, "http://a.test:8080/style.css"))
+	if upgradedPort.String() != "https://a.test:8080/style.css" {
+		t.Fatalf("expected non-80 port preserved, got %q", upgradedPort.String())
+	}
+	httpsURL := mustParseURL(t, "https://a.test/ok.css")
+	if got := pol.UpgradeURL(httpsURL); got != httpsURL {
+		t.Fatalf("expected https URL returned unchanged, got %v", got)
+	}
+	httpURL := mustParseURL(t, "http://a.test/plain.css")
+	if got := defaultNone.UpgradeURL(httpURL); got != httpURL {
+		t.Fatalf("expected http URL unchanged when directive absent, got %v", got)
+	}
+}
+
 func TestMixedContentAndTLSSecurityIndicator(t *testing.T) {
 	httpsDoc := mustParseURL(t, "https://a.test/page")
 	httpScript := mustParseURL(t, "http://a.test/app.js")

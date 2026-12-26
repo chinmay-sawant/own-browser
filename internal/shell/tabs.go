@@ -33,8 +33,10 @@ type Tab struct {
 	formValues  map[string]string
 	formChecked map[string]bool
 	blank       bool
-	closed      bool
-	hidden      bool
+	// unshown is a page that loaded while the tab was hidden.
+	unshown *result
+	closed  bool
+	hidden  bool
 }
 
 func (t *Tab) disposeLive() {
@@ -194,6 +196,9 @@ func (h *browserHost) CloseTab(ctx context.Context, tabID uint64) bool {
 	}
 	wasActive := h.Tab == target
 	target.close(h.page, h.profile)
+	if h.sandbox != nil {
+		h.sandbox.closeTab(target.ID)
+	}
 	h.tabs = append(h.tabs[:idx], h.tabs[idx+1:]...)
 
 	if len(h.tabs) == 0 {
@@ -269,6 +274,11 @@ func (h *browserHost) saveTabUIState(tab *Tab) {
 
 func (h *browserHost) restoreTabUIState(ctx context.Context, tab *Tab) {
 	if tab == nil || h.page == nil {
+		return
+	}
+	if res := tab.unshown; res != nil {
+		tab.unshown = nil
+		h.showEntry(ctx, res.entry, res.disc)
 		return
 	}
 	h.renderComposed(ctx)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/chinmay-sawant/own-browser/internal/navigation"
+	"github.com/chinmay-sawant/own-browser/internal/policy"
 	"github.com/chinmay-sawant/own-browser/internal/render"
 	"github.com/chinmay-sawant/own-browser/internal/resource"
 	"github.com/chinmay-sawant/ownframe"
@@ -26,6 +27,7 @@ type docAssets struct {
 	ctx          context.Context
 	gen          uint64
 	policy       string
+	csp          *policy.CSPPolicy
 	baseURL      *url.URL
 	baseHTML     string
 	lastGoodHTML string
@@ -98,11 +100,13 @@ func (r *reader) startAssets(entry navigation.Entry, disc resource.Discovery) {
 	if baseHTML == "" {
 		baseHTML = entry.HTML
 	}
+	fetcher = resource.PolicyFetcher(fetcher, entry.URL, entry.CSP)
 	budget := resource.NewBudget(docBudgetBytes)
 	d := &docAssets{
 		ctx:          ctx,
 		gen:          r.assetGen,
 		policy:       entry.URL.Scheme + "://" + entry.URL.Host,
+		csp:          entry.CSP,
 		baseURL:      baseURL,
 		baseHTML:     baseHTML,
 		lastGoodHTML: entry.HTML,
@@ -134,14 +138,22 @@ func (r *reader) startAssets(entry navigation.Entry, disc resource.Discovery) {
 		if img.URL == nil {
 			continue
 		}
-		keyURL := img.URL.String()
+		imgURL := d.upgradeURL(img.URL)
+		keyURL := imgURL.String()
 		if seenImg[keyURL] {
 			continue
 		}
 		seenImg[keyURL] = true
 		d.inFlight++
-		d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindImage), img.URL, render.DefaultImageLimits.MaxBytes, d.out)
+		d.scheduler.Fetch(d.ctx, d.gen, d.requestKey(keyURL, resource.KindImage), imgURL, render.DefaultImageLimits.MaxBytes, d.out)
 	}
+}
+
+func (d *docAssets) upgradeURL(u *url.URL) *url.URL {
+	if u == nil || d.csp == nil || !d.csp.UpgradeInsecureRequests() {
+		return u
+	}
+	return d.csp.UpgradeURL(u)
 }
 
 func (d *docAssets) requestKey(rawURL string, kind resource.Kind) resource.RequestKey {
@@ -154,6 +166,7 @@ func (d *docAssets) requestKey(rawURL string, kind resource.Kind) resource.Reque
 }
 
 func (d *docAssets) scheduleStyle(slotID int, target *url.URL) {
+	target = d.upgradeURL(target)
 	if target == nil {
 		d.slots.Fail(slotID)
 		return
@@ -165,6 +178,7 @@ func (d *docAssets) scheduleStyle(slotID int, target *url.URL) {
 }
 
 func (d *docAssets) scheduleFont(target *url.URL) {
+	target = d.upgradeURL(target)
 	if target == nil {
 		return
 	}
@@ -178,6 +192,10 @@ func (d *docAssets) scheduleFont(target *url.URL) {
 }
 
 func (d *docAssets) scheduleIcon(target *url.URL) {
+	target = d.upgradeURL(target)
+	if target == nil {
+		return
+	}
 	keyURL := target.String()
 	if _, ok := d.maskIcons[keyURL]; ok {
 		return
@@ -190,6 +208,7 @@ func (d *docAssets) scheduleIcon(target *url.URL) {
 // rewriteCSS inlines the fetched fonts and mask icons into the stylesheet.
 func (d *docAssets) rewriteCSS(css string) string {
 	return resource.RewriteCSS(css, d.baseURL, func(resolved *url.URL) (string, bool) {
+		resolved = d.upgradeURL(resolved)
 		if resolved == nil {
 			return "", false
 		}

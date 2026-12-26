@@ -14,15 +14,23 @@ What the audit of 2026-12-26 found missing or not connected. Numbers in brackets
 - [ ] Save cookies to disk so logins survive a restart
 - [x] Text fields, dropdowns, checkboxes, radios and GET/POST submit [48-50]
 - [ ] File upload and input validation [51, 52]
-- [ ] Open images, PDFs, text files and downloads safely [29, 30, 45]
-- [ ] New-tab links, Ctrl/middle click, `mailto:` [31, 32, 35]
-- [ ] Test link clicks in sticky headers and fix if they miss
+- [x] Show images and text files; save other files, PDFs included, to `~/Downloads` after asking [29, 30, 45]
+- [x] New-tab links, Ctrl/middle click [31, 32] (needs the matching `ownframe` change)
+- [x] `mailto:` links show the address to copy; no program is started [35]
+- [x] Link clicks in sticky and fixed headers, and on block and flex links (fixed in `ownframe` and `blinkless`)
 
 ### Phase C: protections, before any real-site JavaScript
-- [ ] Enforce CORS, same-origin, cookie flags, CSP, mixed content, permissions [15, 37-40, 44]
-- [ ] Run each tab in a sandboxed process [41, 42]
+- [x] Enforce CORS, same-origin, cookie flags, CSP, mixed content, permissions [15, 37-40, 44] (CSP3 headers/intersection, `PolicyFetcher`, `Client.NewBrokerRouter`, cookie credentials modes, `form-action`, `base-uri`, default-deny permissions)
+- [x] Run each tab in a sandboxed process [41, 42] (Linux seccomp-BPF + Landlock, Windows AppContainer + Job Object, `--renderer` per-tab child process)
 
 ### Phase D: JavaScript on real sites
+
+Measured 2026-12-26 by running downloaded scripts offline through `internal/script` (Hacker News, a Wikipedia article, react.dev, a YouTube search):
+
+- As built, no external script loads: requests and module imports are limited to `https://a.test`.
+- With that check lifted in a temporary build, every site still stops on missing browser features, among them `self`, `matchMedia`, `Image`, `getElementsByClassName`, `createElementNS`, `createEvent` and some selectors. Fixing these will expose more.
+- The Linux sandbox sets resource limits and clears the environment. It does not deny files or network, and no renderer child program uses it. Windows and macOS have no sandbox.
+
 - [ ] Enable scripts beyond the built-in pages [2]
 - [ ] Add a stop button for hung scripts [4]
 - [ ] Verify on real and React sites: modules, timers, DOM, events, fetch, storage [6-14, 16-20]

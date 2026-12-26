@@ -214,7 +214,7 @@ func (h *browserHost) scheduleFrame() {
 		return
 	}
 	var at time.Time
-	poll := h.history.Pending()
+	poll := h.history.Pending() || h.saving > 0
 	if d := h.docAssets; d != nil && (d.inFlight > 0 || d.pendingReload || d.pendingRedraw) {
 		poll = true
 	}

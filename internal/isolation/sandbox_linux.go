@@ -3,7 +3,9 @@
 package isolation
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -11,11 +13,43 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
-const prSetNoNewPrivs = 38
+// linuxChildProcess wraps an os/exec.Cmd started in its own process group.
+type linuxChildProcess struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+}
 
-// ProbeSandbox checks whether Linux process isolation primitives are available.
+func (p *linuxChildProcess) PID() int {
+	if p.cmd == nil || p.cmd.Process == nil {
+		return 0
+	}
+	return p.cmd.Process.Pid
+}
+
+func (p *linuxChildProcess) Stdin() io.WriteCloser {
+	return p.stdin
+}
+
+func (p *linuxChildProcess) Stdout() io.ReadCloser {
+	return p.stdout
+}
+
+func (p *linuxChildProcess) Wait() error {
+	return p.cmd.Wait()
+}
+
+func (p *linuxChildProcess) Kill() error {
+	killChildProcessGroup(p.PID())
+	return nil
+}
+
+// ProbeSandbox checks whether Linux process isolation primitives (RLIMITs,
+// PR_SET_NO_NEW_PRIVS, seccomp-BPF, and optional Landlock) are available.
 func ProbeSandbox(cfg SandboxConfig) (SandboxCapabilities, error) {
 	caps := SandboxCapabilities{
 		OS:          runtime.GOOS,
@@ -37,8 +71,49 @@ func ProbeSandbox(cfg SandboxConfig) (SandboxCapabilities, error) {
 	}
 	caps.RLimits = true
 	caps.NoNewPrivs = true
+
+	seccompOK, err := probeSeccompSupport()
+	if err != nil || !seccompOK {
+		caps.Available = false
+		caps.UnavailableReason = fmt.Sprintf("seccomp unavailable: %v", err)
+		return caps, fmt.Errorf("%w: %v", ErrSandboxUnavailable, err)
+	}
+
+	_, landlockOK := probeLandlockSupport()
+
+	caps.Seccomp = true
+	caps.Landlock = landlockOK
+	caps.FilesystemBlocked = true
+	caps.NetworkBlocked = true
 	caps.Available = true
 	return caps, nil
+}
+
+// startChildProcess configures OS-level isolation attributes, wires stdin/stdout
+// pipes, and starts cmd as a sandboxed Linux child process.
+func startChildProcess(ctx context.Context, cmd *exec.Cmd, cfg SandboxConfig) (childProcess, error) {
+	_ = ctx
+	configureChildCmd(cmd, cfg)
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, fmt.Errorf("stdout pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		return nil, err
+	}
+	return &linuxChildProcess{
+		cmd:    cmd,
+		stdin:  stdin,
+		stdout: stdout,
+	}, nil
 }
 
 // configureChildCmd configures OS-level isolation attributes on cmd before Start().
@@ -78,8 +153,9 @@ func killChildProcessGroup(pid int) {
 // immediately at startup before touching untrusted content (P09.05, P09.06).
 func ApplyChildLimits() error {
 	// 1. Prevent privilege escalation via setuid/file capabilities.
-	if _, _, errno := syscall.Syscall6(syscall.SYS_PRCTL, prSetNoNewPrivs, 1, 0, 0, 0, 0); errno != 0 {
-		return fmt.Errorf("prctl(PR_SET_NO_NEW_PRIVS): %w", errno)
+	// Required before installing Landlock or seccomp-BPF as an unprivileged process.
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		return fmt.Errorf("prctl(PR_SET_NO_NEW_PRIVS): %w", err)
 	}
 
 	// 2. Disable core dumps so child memory cannot spill to disk.
@@ -111,8 +187,8 @@ func ApplyChildLimits() error {
 	}
 
 	// 5. Enforce memory limit if requested.
-	// Apply Go's soft memory limit unconditionally, and apply RLIMIT_AS when
-	// current virtual address space permits (TSan under -race reserves >100TiB virtual space).
+	// Read /proc/self/status BEFORE installing Landlock/seccomp so TSan (-race)
+	// shadow memory reservations (>1 TiB) can be detected cleanly.
 	if memStr := os.Getenv("OWN_BROWSER_MEM_LIMIT"); memStr != "" {
 		if mem, err := strconv.ParseUint(memStr, 10, 64); err == nil && mem > 0 {
 			debug.SetMemoryLimit(int64(mem))
@@ -120,6 +196,15 @@ func ApplyChildLimits() error {
 				_ = syscall.Setrlimit(syscall.RLIMIT_AS, &syscall.Rlimit{Cur: mem, Max: mem})
 			}
 		}
+	}
+
+	// 6. Install Landlock LSM deny-all ruleset as best-effort defense-in-depth.
+	_ = applyLandlockBestEffort()
+
+	// 7. Install mandatory seccomp-BPF filter across all OS threads (TSYNC).
+	// Fail closed if seccomp cannot be installed.
+	if err := installSeccompFilter(); err != nil {
+		return fmt.Errorf("install seccomp filter: %w", err)
 	}
 
 	return nil
@@ -148,17 +233,12 @@ func isLargeVirtualReservation() bool {
 	return false
 }
 
-// ReadNoNewPrivsStatus returns the current process's NoNewPrivs flag from /proc/self/status.
+// ReadNoNewPrivsStatus returns the current process's NoNewPrivs flag via prctl
+// (works even after seccomp blocks /proc filesystem reads).
 func ReadNoNewPrivsStatus() (bool, error) {
-	data, err := os.ReadFile("/proc/self/status")
+	val, err := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
 	if err != nil {
 		return false, err
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "NoNewPrivs:") {
-			fields := strings.Fields(line)
-			return len(fields) >= 2 && fields[1] == "1", nil
-		}
-	}
-	return false, nil
+	return val == 1, nil
 }

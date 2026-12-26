@@ -39,6 +39,7 @@ var bookmarks = []bookmark{
 	{Label: "NPR Text", URL: "https://text.npr.org/"},
 	{Label: "Example", URL: "https://example.com/"},
 	{Label: "Google", URL: "https://www.google.com/"},
+	{Label: "YouTube", URL: "https://www.youtube.com/"},
 }
 
 const (
