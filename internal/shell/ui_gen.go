@@ -291,7 +291,7 @@ func (v *ChromeView) RenderTo(b *strings.Builder) {
 	if v == nil {
 		return
 	}
-	b.Grow(6225 + len(v.Tabs)*462)
+	b.Grow(6251 + len(v.Tabs)*462)
 	var numBuf [32]byte
 	b.WriteString("<!doctype html><html><head><meta charset=\"utf-8\"><title>Own Browser</title>")
 	b.WriteString("<style>")
@@ -433,7 +433,7 @@ func (v *ChromeView) RenderTo(b *strings.Builder) {
 		}
 		b.WriteString("</div>")
 	}
-	b.WriteString("<main id=\"ob-content\">")
+	b.WriteString("<main id=\"ob-content\" data-bl-viewport-top=\"82\">")
 	b.WriteString(v.Body)
 	b.WriteString("</main></body></html>")
 }

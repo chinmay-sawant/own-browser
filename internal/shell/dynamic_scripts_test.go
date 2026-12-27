@@ -89,3 +89,19 @@ func TestLargeStylesheetApplies(t *testing.T) {
 	box, _ := h.page.BoxByID("box")
 	t.Fatalf("stylesheet of %d bytes not applied: box=%+v msg=%q", len(sheet), box, h.message)
 }
+
+// The toolbar covers the top of the window, so a page's viewport starts below
+// it. A fixed site header must not end up underneath.
+func TestFixedPageHeaderSitsBelowTheToolbar(t *testing.T) {
+	page := `<!doctype html><body style="margin:0"><div id="bar" style="position:fixed;top:0;left:0;width:100%;height:56px">Header</div></body>`
+	tr := remoteSiteTransport(func(r *http.Request) (*http.Response, error) {
+		return makeHTTPResp(r, 200, "text/html; charset=utf-8", page), nil
+	})
+	h := newRemoteTestHost(t, RunOptions{DisableAudio: true}, tr)
+	navigateAndWait(t, h, "http://app.test/")
+	_ = h.onTick(t.Context())
+
+	if box, ok := h.page.BoxByID("bar"); !ok || box.Y != contentTop {
+		t.Fatalf("header y = %v (found %v), want %d", box.Y, ok, contentTop)
+	}
+}
