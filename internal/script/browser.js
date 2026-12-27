@@ -1724,6 +1724,20 @@
         if (height !== undefined) img.setAttribute("height", String(height));
         return img;
     };
+    window.Audio = function Audio(src) {
+        const audio = doc.createElement("audio");
+        audio.setAttribute("preload", "auto");
+        if (src !== undefined) audio.setAttribute("src", String(src));
+        return audio;
+    };
+    window.Option = function Option(text, value, defaultSelected, selected) {
+        const option = doc.createElement("option");
+        if (text !== undefined) option.textContent = String(text);
+        if (value !== undefined) option.setAttribute("value", String(value));
+        if (defaultSelected) option.setAttribute("selected", "");
+        if (selected !== undefined) option.selected = Boolean(selected);
+        return option;
+    };
 
     const classes = new WeakMap();
     const styles = new WeakMap();

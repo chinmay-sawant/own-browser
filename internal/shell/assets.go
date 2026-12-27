@@ -19,8 +19,9 @@ import (
 
 const (
 	docBudgetBytes int64 = 128 << 20
-	maxStyleBytes  int64 = 2 << 20
-	maxIconBytes   int64 = 64 << 10
+	// The renderer takes this much source in total.
+	maxStyleBytes int64 = ownframe.MaxSourceSize
+	maxIconBytes  int64 = 64 << 10
 )
 
 type docAssets struct {

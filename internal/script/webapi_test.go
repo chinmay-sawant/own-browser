@@ -944,3 +944,14 @@ func TestPatchedTreeAccessorsDoNotHideElements(t *testing.T) {
 	`)
 	checkLog(t, rt, "connected true")
 }
+
+func TestElementConstructors(t *testing.T) {
+	rt := browserRuntime(t, `<p></p>`, Options{})
+	runJS(t, rt, `
+		const a = new Audio("/beep.mp3");
+		console.log(a instanceof HTMLAudioElement, a.getAttribute("src"), a.getAttribute("preload"), typeof a.canPlayType);
+		const o = new Option("One", "1", true);
+		console.log(o.tagName, o.textContent, o.getAttribute("value"), o.hasAttribute("selected"));
+	`)
+	checkLog(t, rt, "true /beep.mp3 auto function", "OPTION One 1 true")
+}

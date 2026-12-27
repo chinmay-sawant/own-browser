@@ -19,11 +19,9 @@ import (
 )
 
 func configureGC() {
-	// Keep transient CSS/layout/image garbage bounded on large pages without
-	// thrashing GC. Respect explicit env overrides.
-	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(384 << 20)
-	}
+	// Collect early to keep large pages small. No fixed memory limit: a heap
+	// that outgrows one spends its time collecting instead of running the page.
+	// Go still honours GOMEMLIMIT when it is set.
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(50)
 	}

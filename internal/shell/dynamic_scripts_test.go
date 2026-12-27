@@ -3,6 +3,7 @@ package shell
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -65,4 +66,26 @@ func TestParsedElementsAfterAScriptUpgrade(t *testing.T) {
 	if got := h.live.runtime.Console().Entries(); !slices.Equal(got, want) {
 		t.Fatalf("console = %q, want %q (msg=%q)", got, want, h.message)
 	}
+}
+
+// Sites ship whole-application stylesheets of several megabytes. Dropping one
+// leaves the page unstyled.
+func TestLargeStylesheetApplies(t *testing.T) {
+	sheet := "#box{width:123px;height:45px}\n" + strings.Repeat(".unused{color:#000000}\n", 200_000)
+	tr := remoteSiteTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/app.css" {
+			return makeHTTPResp(r, 200, "text/css", sheet), nil
+		}
+		return makeHTTPResp(r, 200, "text/html; charset=utf-8", `<!doctype html><head><link rel="stylesheet" href="/app.css"></head><body><div id="box">x</div></body>`), nil
+	})
+	h := newRemoteTestHost(t, RunOptions{DisableAudio: true}, tr)
+	navigateAndWait(t, h, "http://app.test/")
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		_ = h.onTick(t.Context())
+		if box, ok := h.page.BoxByID("box"); ok && box.W == 123 {
+			return
+		}
+	}
+	box, _ := h.page.BoxByID("box")
+	t.Fatalf("stylesheet of %d bytes not applied: box=%+v msg=%q", len(sheet), box, h.message)
 }
