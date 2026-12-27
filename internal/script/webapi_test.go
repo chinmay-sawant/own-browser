@@ -847,3 +847,35 @@ func TestDOMPrototypesScriptsPatch(t *testing.T) {
 	`)
 	checkLog(t, rt, "true", "1 true true", "3")
 }
+
+// Scripts keep their own data under names that only some elements reflect.
+func TestReflectedPropertiesStayPlainElsewhere(t *testing.T) {
+	rt := browserRuntime(t, `<div id="d"></div><a id="a" name="n" href="https://a.test/x">t</a>`, Options{})
+	runJS(t, rt, `
+		const d = document.getElementById("d"), a = document.getElementById("a");
+		console.log([d.host, d.name, d.href, d.content, d.text].every(v => v === undefined));
+		d.host = a; d.name = 1; d.href = 2; d.content = 3; d.text = 4;
+		console.log(d.host === a, d.name, d.href, d.content, d.text, d.hasAttribute("name"));
+		console.log(a.name, a.pathname, a.text);
+		class Holder {}
+		Object.setPrototypeOf(Holder.prototype, Node.prototype);
+		const h = new Holder(); h.host = "kept"; console.log(h.host);
+	`)
+	checkLog(t, rt, "true", "true 1 2 3 4 false", "n /x t", "kept")
+}
+
+func TestConnectedCallbackRunsOncePerConnection(t *testing.T) {
+	rt := browserRuntime(t, `<div></div>`, Options{})
+	runJS(t, rt, `
+		let connected = 0;
+		customElements.define('x-child', class extends HTMLElement{connectedCallback(){ connected++ }});
+		customElements.define('x-host', class extends HTMLElement{connectedCallback(){ this.attachShadow({mode:'open'}).innerHTML = '<x-child></x-child>' }});
+		const host = document.createElement('x-host');
+		document.body.appendChild(host);
+		console.log(connected);
+		host.remove();
+		document.body.appendChild(host);
+		console.log(connected <= 2);
+	`)
+	checkLog(t, rt, "1", "true")
+}

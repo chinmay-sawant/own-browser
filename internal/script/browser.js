@@ -262,6 +262,9 @@
     window.ErrorEvent = ErrorEvent;
     window.MessageEvent = MessageEvent;
     window.EventTarget = EventTarget;
+    // Nodes are event targets: polyfills copy the methods from this prototype
+    // and expect to find the copies on every node.
+    Object.setPrototypeOf(node, EventTarget.prototype);
 
     // --- DOM Interface Constructors & Constants ---
     const nodeConstants = {
@@ -592,6 +595,14 @@
         }
     }
 
+    // connectedCallback runs once per connection, however many walks see it.
+    const connectedElements = new WeakSet();
+    function connect(el) {
+        if (connectedElements.has(el) || !el.isConnected || typeof el.connectedCallback !== "function") return;
+        connectedElements.add(el);
+        el.connectedCallback();
+    }
+
     function upgradeElement(el) {
         if (!el || el.nodeType !== 1 || upgradedElements.has(el)) return;
         const def = getCustomDef(el);
@@ -617,9 +628,7 @@
                 }
             }
         }
-        if (el.isConnected && typeof el.connectedCallback === "function") {
-            el.connectedCallback();
-        }
+        connect(el);
     }
 
     class CustomElementRegistry {
@@ -764,22 +773,34 @@
         }
     });
 
-    // <template>.content (HTMLTemplateElement)
-    Object.defineProperty(node, "content", {
-        configurable: true,
-        get() {
-            if (String(this.tagName || "").toUpperCase() !== "TEMPLATE") return undefined;
-            let frag = templateContents.get(this);
-            if (!frag) {
-                frag = globalThis.document.createDocumentFragment();
-                templateContents.set(this, frag);
-                while (this.firstChild) {
-                    frag.appendChild(this.firstChild);
-                }
+    // Reflected properties belong to particular elements. Every node shares one
+    // prototype here, so anywhere else they must act like a plain property that
+    // a script (or a class field) can set and read back.
+    function reflect(prop, tags, get, set) {
+        const applies = obj => nodeTypeOf(obj) === 1 && tags.includes(String(obj.tagName).toUpperCase());
+        Object.defineProperty(node, prop, {
+            configurable: true,
+            get() { return applies(this) ? get.call(this) : undefined; },
+            set(v) {
+                if (applies(this)) set?.call(this, v);
+                else Object.defineProperty(this, prop, {value: v, writable: true, enumerable: true, configurable: true});
             }
-            return frag;
+        });
+    }
+
+    // <template>.content is its fragment; <meta>.content is its attribute.
+    reflect("content", ["TEMPLATE", "META"], function () {
+        if (this.tagName.toUpperCase() === "META") return this.getAttribute("content") || "";
+        let frag = templateContents.get(this);
+        if (!frag) {
+            frag = globalThis.document.createDocumentFragment();
+            templateContents.set(this, frag);
+            while (this.firstChild) {
+                frag.appendChild(this.firstChild);
+            }
         }
-    });
+        return frag;
+    }, function (v) { if (this.tagName.toUpperCase() === "META") this.setAttribute("content", String(v)); });
 
     // <slot> distribution (HTMLSlotElement)
     function slotAssignedNodes(slotEl, flatten) {
@@ -806,15 +827,9 @@
         return assigned;
     }
 
-    Object.defineProperty(node, "name", {
-        configurable: true,
-        get() {
-            return typeof this.getAttribute === "function" ? (this.getAttribute("name") || "") : "";
-        },
-        set(v) {
-            if (typeof this.setAttribute === "function") this.setAttribute("name", String(v ?? ""));
-        }
-    });
+    reflect("name", ["A", "BUTTON", "DETAILS", "EMBED", "FIELDSET", "FORM", "IFRAME", "IMG", "INPUT", "MAP", "META", "OBJECT", "OUTPUT", "PARAM", "SELECT", "SLOT", "TEXTAREA"],
+        function () { return this.getAttribute("name") || ""; },
+        function (v) { this.setAttribute("name", String(v ?? "")); });
 
     node.assignedNodes = function assignedNodes(options) {
         if (String(this.tagName || "").toUpperCase() !== "SLOT") return [];
@@ -858,8 +873,8 @@
             if (isScript(el)) scripts.push(el);
             if (!upgradedElements.has(el)) {
                 upgradeElement(el);
-            } else if (typeof el.connectedCallback === "function") {
-                el.connectedCallback();
+            } else {
+                connect(el);
             }
         });
         scripts.forEach(runScript);
@@ -870,9 +885,9 @@
 
     function notifyDisconnected(subtree) {
         walkSubtree(subtree, el => {
-            if (el.nodeType === 1 && upgradedElements.has(el) && typeof el.disconnectedCallback === "function") {
-                el.disconnectedCallback();
-            }
+            if (el.nodeType !== 1 || !upgradedElements.has(el)) return;
+            connectedElements.delete(el);
+            if (typeof el.disconnectedCallback === "function") el.disconnectedCallback();
         });
     }
 
@@ -1567,15 +1582,9 @@
     Object.defineProperty(doc, "scripts", {configurable: true, get() { return doc.querySelectorAll("script"); }});
     if (!doc.importNode) Object.defineProperty(doc, "importNode", {configurable: true, writable: true, value: (n, deep) => n.cloneNode(Boolean(deep))});
 
-    // script.text (also anchors and titles) is the element's text; other
-    // elements keep whatever a page stores there.
-    const hasText = el => ["SCRIPT", "A", "TITLE"].includes(String(el.tagName).toUpperCase());
-    const ownText = new WeakMap();
-    Object.defineProperty(node, "text", {
-        configurable: true,
-        get() { return hasText(this) ? this.textContent : ownText.get(this); },
-        set(v) { if (hasText(this)) this.textContent = v; else ownText.set(this, v); }
-    });
+    reflect("text", ["SCRIPT", "A", "TITLE", "OPTION", "BODY"],
+        function () { return this.textContent; },
+        function (v) { this.textContent = v; });
 
     // No performance entries are recorded, so none are advertised or delivered.
     if (!window.PerformanceObserver) {
@@ -2863,25 +2872,12 @@
             return null;
         }
     }
-    Object.defineProperty(node, "href", {
-        configurable: true,
-        get() {
-            const u = anchorURL(this);
-            if (u) return u.href;
-            return typeof this.getAttribute === "function" ? (this.getAttribute("href") || "") : "";
-        },
-        set(v) {
-            if (typeof this.setAttribute === "function") this.setAttribute("href", String(v));
-        }
-    });
+    reflect("href", ["A", "AREA", "LINK", "BASE"], function () {
+        const u = anchorURL(this);
+        return u ? u.href : (this.getAttribute("href") || "");
+    }, function (v) { this.setAttribute("href", String(v)); });
     for (const prop of ["protocol", "host", "hostname", "port", "pathname", "search", "hash", "origin"]) {
-        Object.defineProperty(node, prop, {
-            configurable: true,
-            get() {
-                const u = anchorURL(this);
-                return u ? u[prop] : "";
-            }
-        });
+        reflect(prop, ["A", "AREA"], function () { return anchorURL(this)?.[prop] ?? ""; });
     }
 
     return () => schedule(host.flush);
