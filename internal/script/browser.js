@@ -939,6 +939,31 @@
         };
     }
 
+    // Markup inserted into the document starts its custom elements too, and
+    // whatever it replaces is disconnected. parentOf names the node whose
+    // children the operation changes.
+    function watchChildren(parentOf, apply) {
+        return function (...args) {
+            const parent = parentOf(this, args);
+            if (!parent?.isConnected) return apply.apply(this, args);
+            const before = new Set(parent.childNodes);
+            const result = apply.apply(this, args);
+            const after = new Set(parent.childNodes);
+            for (const child of before) if (!after.has(child)) notifyDisconnected(child);
+            for (const child of after) if (!before.has(child)) notifyConnected(child);
+            return result;
+        };
+    }
+    const self = el => el;
+    const adjacent = (el, [position]) => /^(beforebegin|afterend)$/i.test(position) ? el.parentNode : el;
+    for (const [prop, parentOf] of [["innerHTML", self], ["outerHTML", el => el.parentNode]]) {
+        const descriptor = Object.getOwnPropertyDescriptor(node, prop);
+        if (descriptor?.set) Object.defineProperty(node, prop, {...descriptor, set: watchChildren(parentOf, descriptor.set)});
+    }
+    for (const name of ["insertAdjacentHTML", "insertAdjacentElement"]) {
+        if (typeof node[name] === "function") node[name] = watchChildren(adjacent, node[name]);
+    }
+
     const origRemoveChild = node.removeChild;
     if (typeof origRemoveChild === "function") {
         node.removeChild = function removeChild(child) {

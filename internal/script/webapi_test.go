@@ -879,3 +879,37 @@ func TestConnectedCallbackRunsOncePerConnection(t *testing.T) {
 	`)
 	checkLog(t, rt, "1", "true")
 }
+
+func TestCustomElementsStartHoweverTheyAreInserted(t *testing.T) {
+	rt := browserRuntime(t, `<div id="pre"><x-e id="markup"></x-e></div><div id="h"><p id="p"></p></div><template id="t"><x-e id="tplclone"></x-e></template>`, Options{})
+	runJS(t, rt, `
+	const seen = [];
+	customElements.define('x-e', class extends HTMLElement{connectedCallback(){seen.push(this.id)}});
+	const h = document.getElementById('h'), p = () => document.getElementById('p');
+	const el = id => { const e = document.createElement('x-e'); e.id = id; return e; };
+	const run = (id, f) => { try { f(); console.log(id+' '+(seen.includes(id)?'ok':'MISSING')); } catch (e) { console.log(id+' THREW '+e.message) } };
+	console.log('markup '+(seen.includes('markup')?'ok':'MISSING'));
+	run('append', () => h.append(el('append')));
+	run('prepend', () => h.prepend(el('prepend')));
+	run('before', () => p().before(el('before')));
+	run('after', () => p().after(el('after')));
+	run('insertAdjacentElement', () => h.insertAdjacentElement('beforeend', el('insertAdjacentElement')));
+	run('innerHTML', () => { const d = document.createElement('div'); h.appendChild(d); d.innerHTML = '<span><x-e id="innerHTML"></x-e></span>'; });
+	run('insertAdjacentHTML', () => h.insertAdjacentHTML('beforeend', '<x-e id="insertAdjacentHTML"></x-e>'));
+	run('outerHTML', () => { const d = document.createElement('div'); h.appendChild(d); d.outerHTML = '<x-e id="outerHTML"></x-e>'; });
+	run('detachedInner', () => { const d = document.createElement('div'); d.innerHTML = '<x-e id="detachedInner"></x-e>'; h.appendChild(d); });
+	run('tplclone', () => h.appendChild(document.getElementById('t').content.cloneNode(true)));
+	run('replaceWith', () => { const d = document.createElement('i'); h.appendChild(d); d.replaceWith(el('replaceWith')); });
+	run('replaceChildren', () => { const d = document.createElement('div'); h.appendChild(d); d.replaceChildren(el('replaceChildren')); });
+	run('lateDefine', () => { h.insertAdjacentHTML('beforeend', '<x-l id="lateDefine"></x-l>'); customElements.define('x-l', class extends HTMLElement{connectedCallback(){seen.push(this.id)}}); });
+	`)
+	entries := rt.Console().Entries()
+	if len(entries) != 14 {
+		t.Fatalf("got %d results: %q", len(entries), entries)
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e, " ok") {
+			t.Error(e)
+		}
+	}
+}
