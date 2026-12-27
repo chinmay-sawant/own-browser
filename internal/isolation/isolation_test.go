@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"strconv"
 	"testing"
 	"time"
 
@@ -64,6 +65,19 @@ func TestIsolationChildHelper(t *testing.T) {
 	limitErr := ApplyChildLimits()
 
 	switch mode {
+	case "alloc":
+		// Far under the budget, so the limit must allow it.
+		block := make([]byte, 32<<20)
+		for i := 0; i < len(block); i += 4096 {
+			block[i] = 1
+		}
+		msg := "ok " + strconv.Itoa(int(block[0]))
+		if limitErr != nil {
+			msg = limitErr.Error()
+		}
+		_ = broker.WriteControl(os.Stdout, []byte(msg))
+		os.Exit(0)
+
 	case "audit":
 		noNewPrivs, _ := ReadNoNewPrivsStatus()
 		_, hasSecret := os.LookupEnv("OWN_BROWSER_FAKE_SECRET")
@@ -586,5 +600,26 @@ func TestLinuxKernelSandboxBlocksFilesystemNetworkAndExec(t *testing.T) {
 	echoed, err := mt.ReadControl()
 	if err != nil || string(echoed) != "ipc-still-works-under-seccomp" {
 		t.Fatalf("ReadControl echo after seccomp: got %q err=%v", echoed, err)
+	}
+}
+
+// The child already maps far more than its budget when the limit is applied.
+// The budget must still leave it room to allocate, or it dies at its next
+// collection.
+func TestChildCanAllocateAfterMemoryLimit(t *testing.T) {
+	sup := NewSupervisor(broker.New(nil), testChildFactory("alloc"))
+	u, _ := url.Parse("https://app.test/")
+	mt, err := sup.LaunchTab(context.Background(), "tab-alloc", u, nil, SandboxConfig{MemoryBytes: 128 << 20, MaxOpenFiles: 64, ExtraEnv: []string{"OWN_BROWSER_TEST_MODE=alloc"}})
+	if errors.Is(err, ErrSandboxUnavailable) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatalf("LaunchTab: %v", err)
+	}
+	defer sup.CloseTab("tab-alloc")
+
+	raw, err := mt.ReadControl()
+	if err != nil || string(raw) != "ok 1" {
+		t.Fatalf("child = %q, %v", raw, err)
 	}
 }

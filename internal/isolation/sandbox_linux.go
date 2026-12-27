@@ -193,8 +193,12 @@ func ApplyChildLimits() error {
 	if memStr := os.Getenv("OWN_BROWSER_MEM_LIMIT"); memStr != "" {
 		if mem, err := strconv.ParseUint(memStr, 10, 64); err == nil && mem > 0 {
 			debug.SetMemoryLimit(int64(mem))
-			if !isLargeVirtualReservation() {
-				_ = syscall.Setrlimit(syscall.RLIMIT_AS, &syscall.Rlimit{Cur: mem, Max: mem})
+			// The budget is what the child may add to what it already maps.
+			// The runtime and linked libraries reserve more than the budget
+			// at startup, so a lower cap makes the next allocation fatal.
+			if mapped := mappedBytes(); mapped > 0 && mapped < 1<<40 {
+				limit := mapped + mem
+				_ = syscall.Setrlimit(syscall.RLIMIT_AS, &syscall.Rlimit{Cur: limit, Max: limit})
 			}
 		}
 	}
@@ -211,27 +215,24 @@ func ApplyChildLimits() error {
 	return nil
 }
 
-// isLargeVirtualReservation checks /proc/self/status VmSize to detect TSan (-race)
-// shadow memory mappings (>1 TiB virtual reservation) where lowering RLIMIT_AS
-// below existing shadow mappings would abort the Go runtime itself.
-func isLargeVirtualReservation() bool {
+// mappedBytes reads the current virtual size from /proc/self/status, or 0.
+// TSan (-race) builds map more than 1 TiB, where no cap is set.
+func mappedBytes() uint64 {
 	data, err := os.ReadFile("/proc/self/status")
 	if err != nil {
-		return false
+		return 0
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.HasPrefix(line, "VmSize:") {
 			fields := strings.Fields(line)
 			if len(fields) >= 2 {
-				kb, err := strconv.ParseUint(fields[1], 10, 64)
-				// > 1 TiB in KiB
-				if err == nil && kb > (1<<30) {
-					return true
+				if kb, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
+					return kb << 10
 				}
 			}
 		}
 	}
-	return false
+	return 0
 }
 
 // ReadNoNewPrivsStatus returns the current process's NoNewPrivs flag via prctl
