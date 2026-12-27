@@ -295,12 +295,16 @@
     }
     window.DOMException = DOMException;
 
+    // A class prototype inherits from the node prototype without being a node,
+    // and reading nodeType on it throws. instanceof must answer, not throw.
+    const nodeTypeOf = obj => { try { return obj.nodeType; } catch { return 0; } };
+
     function makeNodeCtor(name, matchType) {
         const fn = function() { throw TypeError("Illegal constructor"); };
         Object.defineProperty(fn, "name", {value: name, configurable: true});
         fn.prototype = node;
         Object.defineProperty(fn, Symbol.hasInstance, {
-            value(obj) { return obj != null && typeof obj === "object" && node.isPrototypeOf(obj) && matchType(obj.nodeType, obj); }
+            value(obj) { return obj != null && typeof obj === "object" && node.isPrototypeOf(obj) && matchType(nodeTypeOf(obj), obj); }
         });
         return fn;
     }
@@ -340,7 +344,7 @@
     }
     HTMLElement.prototype = node;
     Object.defineProperty(HTMLElement, Symbol.hasInstance, {
-        value(obj) { return obj != null && typeof obj === "object" && node.isPrototypeOf(obj) && obj.nodeType === 1; }
+        value(obj) { return obj != null && typeof obj === "object" && node.isPrototypeOf(obj) && nodeTypeOf(obj) === 1; }
     });
 
     window.Node = Node;
@@ -843,16 +847,26 @@
     });
 
     // Hook DOM mutations for custom element upgrade & lifecycle callbacks.
+    // The host ignores scripts that have run or came in as markup.
+    const isScript = el => el.nodeType === 1 && String(el.tagName).toUpperCase() === "SCRIPT";
+    const runScript = el => host.runScript(el, el.async === false);
+
     function notifyConnected(subtree) {
+        const scripts = [];
         walkSubtree(subtree, el => {
             if (el.nodeType !== 1) return;
+            if (isScript(el)) scripts.push(el);
             if (!upgradedElements.has(el)) {
                 upgradeElement(el);
             } else if (typeof el.connectedCallback === "function") {
                 el.connectedCallback();
             }
         });
+        scripts.forEach(runScript);
     }
+
+    // A fragment is emptied by insertion, so remember what it carried.
+    const insertedNodes = child => child && child.nodeType === 11 ? Array.from(child.childNodes) : [child];
 
     function notifyDisconnected(subtree) {
         walkSubtree(subtree, el => {
@@ -875,9 +889,10 @@
     if (typeof origAppendChild === "function") {
         node.appendChild = function appendChild(child) {
             const wasConnected = child && child.isConnected;
+            const added = insertedNodes(child);
             const res = origAppendChild.call(this, child);
             if (this.isConnected && child && !wasConnected) {
-                notifyConnected(child);
+                added.forEach(notifyConnected);
             }
             return res;
         };
@@ -887,9 +902,23 @@
     if (typeof origInsertBefore === "function") {
         node.insertBefore = function insertBefore(child, ref) {
             const wasConnected = child && child.isConnected;
+            const added = insertedNodes(child);
             const res = origInsertBefore.call(this, child, ref);
             if (this.isConnected && child && !wasConnected) {
-                notifyConnected(child);
+                added.forEach(notifyConnected);
+            }
+            return res;
+        };
+    }
+
+    const origReplaceChild = node.replaceChild;
+    if (typeof origReplaceChild === "function") {
+        node.replaceChild = function replaceChild(child, old) {
+            const wasConnected = child && child.isConnected;
+            const added = insertedNodes(child);
+            const res = origReplaceChild.call(this, child, old);
+            if (this.isConnected && child && !wasConnected) {
+                added.forEach(notifyConnected);
             }
             return res;
         };
@@ -919,6 +948,7 @@
                 const newVal = this.getAttribute(attrName);
                 if (oldVal !== newVal) this.attributeChangedCallback(attrName, oldVal, newVal);
             }
+            if (attrName === "src" && isScript(this) && this.isConnected) runScript(this);
             return res;
         };
     }
@@ -1534,6 +1564,106 @@
 
     // --- DOM Node / Element / Document helpers ---
     const doc = document;
+    Object.defineProperty(doc, "scripts", {configurable: true, get() { return doc.querySelectorAll("script"); }});
+    if (!doc.importNode) Object.defineProperty(doc, "importNode", {configurable: true, writable: true, value: (n, deep) => n.cloneNode(Boolean(deep))});
+
+    // script.text (also anchors and titles) is the element's text; other
+    // elements keep whatever a page stores there.
+    const hasText = el => ["SCRIPT", "A", "TITLE"].includes(String(el.tagName).toUpperCase());
+    const ownText = new WeakMap();
+    Object.defineProperty(node, "text", {
+        configurable: true,
+        get() { return hasText(this) ? this.textContent : ownText.get(this); },
+        set(v) { if (hasText(this)) this.textContent = v; else ownText.set(this, v); }
+    });
+
+    // No performance entries are recorded, so none are advertised or delivered.
+    if (!window.PerformanceObserver) {
+        window.PerformanceObserver = class PerformanceObserver {
+            static supportedEntryTypes = Object.freeze([]);
+            observe() {}
+            disconnect() {}
+            takeRecords() { return []; }
+        };
+    }
+
+    // Scripts name these interfaces to test types and to patch prototypes. Only
+    // DOM types go here: a stub for a capability such as Worker would make
+    // feature detection claim something that does not work.
+    for (const name of ["Attr", "NamedNodeMap", "DOMTokenList", "DOMStringMap", "CSSStyleDeclaration", "CSSStyleSheet", "CSSRule", "StyleSheet", "Range", "Selection", "TreeWalker", "NodeIterator", "NodeList", "HTMLCollection", "DOMImplementation", "DOMRectReadOnly", "DOMRect", "MutationRecord", "Performance", "Navigator", "Screen", "Location", "History", "Storage", "MediaQueryList",
+        ...["Html", "Head", "Body", "Title", "Meta", "Paragraph", "Heading", "UList", "OList", "LI", "Table", "TableRow", "TableCell", "Select", "Option", "TextArea", "Label", "Pre", "BR", "HR", "Source", "Track", "Object", "Embed", "Dialog", "Details", "Picture", "Area", "Map", "Progress", "FieldSet", "Base", "Time", "Data", "Quote", "Mod", "Menu", "DList", "SVGSVG"].map(n => n === "SVGSVG" ? "SVGSVGElement" : "HTML" + n + "Element")]) {
+        if (window[name]) continue;
+        const stub = {[name]: function () { throw TypeError("Illegal constructor"); }}[name];
+        const tag = name.startsWith("HTML") ? name.slice(4, -7).toUpperCase() : "";
+        if (tag) {
+            const tags = {PARAGRAPH: ["P"], HEADING: ["H1", "H2", "H3", "H4", "H5", "H6"], ULIST: ["UL"], OLIST: ["OL"], TABLEROW: ["TR"], TABLECELL: ["TD", "TH"], QUOTE: ["Q", "BLOCKQUOTE"], MOD: ["INS", "DEL"], DLIST: ["DL"]}[tag] ?? [tag];
+            stub.prototype = node;
+            Object.defineProperty(stub, Symbol.hasInstance, {value: obj => obj != null && typeof obj === "object" && node.isPrototypeOf(obj) && nodeTypeOf(obj) === 1 && tags.includes(String(obj.tagName).toUpperCase())});
+        }
+        window[name] = stub;
+    }
+
+    // Event subtypes: an Event carrying the fields of its init dictionary.
+    for (const [name, parent] of [["WheelEvent", "MouseEvent"], ["DragEvent", "MouseEvent"], ["TouchEvent", "UIEvent"], ["CompositionEvent", "UIEvent"], ["ClipboardEvent", "Event"], ["AnimationEvent", "Event"], ["TransitionEvent", "Event"], ["ProgressEvent", "Event"], ["PopStateEvent", "Event"], ["HashChangeEvent", "Event"], ["PageTransitionEvent", "Event"], ["StorageEvent", "Event"], ["SubmitEvent", "Event"], ["PromiseRejectionEvent", "Event"]]) {
+        if (window[name]) continue;
+        const Base = window[parent];
+        const Type = {[name]: class extends Base {
+            constructor(type, init = {}) {
+                super(type, init);
+                for (const key of Object.keys(init ?? {})) if (!(key in this)) this[key] = init[key];
+            }
+        }}[name];
+        window[name] = Type;
+    }
+
+    // Element.attributes. Each read takes the current names; values stay live.
+    Object.defineProperty(node, "attributes", {
+        configurable: true,
+        get() {
+            if (this.nodeType !== 1) return undefined;
+            const el = this;
+            const list = el.getAttributeNames().map(name => Object.setPrototypeOf({
+                name, nodeName: name, localName: name, namespaceURI: null, ownerElement: el, specified: true,
+                get value() { return el.getAttribute(name); },
+                set value(v) { el.setAttribute(name, v); },
+                get nodeValue() { return el.getAttribute(name); },
+                get textContent() { return el.getAttribute(name); }
+            }, window.Attr.prototype));
+            for (const attr of list) if (!(attr.name in list)) Object.defineProperty(list, attr.name, {value: attr, configurable: true});
+            list.item = i => list[i] ?? null;
+            list.getNamedItem = name => list.find(attr => attr.name === String(name).toLowerCase()) ?? null;
+            list.removeNamedItem = name => { const attr = list.getNamedItem(name); el.removeAttribute(name); return attr; };
+            return list;
+        }
+    });
+
+    // on<event> properties on elements and window.
+    const handlers = new WeakMap();
+    for (const target of [node, window]) {
+        for (const type of ["load", "error", "click", "input", "change", "submit", "keydown", "keyup", "message", "scroll", "resize", "readystatechange"]) {
+            Object.defineProperty(target, "on" + type, {
+                configurable: true,
+                get() { return handlers.get(this)?.[type]?.fn ?? null; },
+                set(fn) {
+                    let own = handlers.get(this);
+                    if (!own) handlers.set(this, own = {});
+                    if (own[type]) this.removeEventListener(type, own[type].listener);
+                    if (typeof fn !== "function") { delete own[type]; return; }
+                    const listener = function (event) { if (fn.call(this, event) === false) event.preventDefault(); };
+                    own[type] = {fn, listener};
+                    this.addEventListener(type, listener);
+                }
+            });
+        }
+    }
+
+    if (!window.requestIdleCallback) {
+        window.requestIdleCallback = callback => setTimeout(() => {
+            const start = performance.now();
+            callback({didTimeout: false, timeRemaining: () => Math.max(0, 50 - (performance.now() - start))});
+        }, 1);
+        window.cancelIdleCallback = id => clearTimeout(id);
+    }
     let activeEl = null;
 
     window.Image = function Image(width, height) {
@@ -1871,6 +2001,7 @@
             getClientRects() { return []; },
             toString() { return ""; }
         };
+        if (window.Range) Object.setPrototypeOf(range, window.Range.prototype);
         return range;
     };
 

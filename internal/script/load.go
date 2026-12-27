@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	maxExternalClassicScripts = 64
-	maxDocumentScriptBytes    = 16 << 20
+	maxExternalClassicScripts = 512
+	maxDocumentScriptBytes    = 64 << 20
 )
 
 type scriptQueue struct {
@@ -28,7 +28,12 @@ type scriptQueue struct {
 	async              int
 	parsed, ready      bool
 	sources            map[string]*moduleSource
-	bytes              int
+	// Script elements that have run or are loading, and the counters they
+	// share with the parser's scripts.
+	started          map[*document.Node]bool
+	ordered          []*scriptJob
+	external, inline int
+	bytes            int
 }
 
 type scriptJob struct {
@@ -36,6 +41,8 @@ type scriptJob struct {
 	module, async, ready bool
 	err                  error
 	tail                 []continuation
+	node                 *document.Node
+	dynamic              bool
 }
 
 type continuation struct {
@@ -69,7 +76,7 @@ func (r *Runtime) ScriptsDone() bool {
 // dependencies and JS requests route through the configured broker ResourceRouter
 // (for remote documents) or the bounded fixture transport (for embedded fixtures).
 func (r *Runtime) StartDocument(ctx context.Context, scripts []InlineScript) {
-	q := &scriptQueue{sources: make(map[string]*moduleSource)}
+	q := &scriptQueue{sources: make(map[string]*moduleSource), started: make(map[*document.Node]bool)}
 	r.page.scripts = q
 	if r.page.importMap == nil {
 		r.page.importMap = make(map[string]string)
@@ -84,10 +91,14 @@ func (r *Runtime) StartDocument(ctx context.Context, scripts []InlineScript) {
 
 	baseURL := r.documentBaseURL()
 	docURL := r.documentOriginURL()
-	externalClassicCount := 0
 
 	var start []func()
 	var pauses []func()
+	for _, sc := range scripts {
+		if sc.node != nil {
+			q.started[sc.node] = true
+		}
+	}
 	for index, sc := range scripts {
 		trimmedType := strings.TrimSpace(sc.Type)
 		if strings.EqualFold(trimmedType, "importmap") {
@@ -109,7 +120,7 @@ func (r *Runtime) StartDocument(ctx context.Context, scripts []InlineScript) {
 			}
 			continue
 		}
-		job := &scriptJob{name: r.sourceURL, body: sc.Body, module: module}
+		job := &scriptJob{name: r.sourceURL, body: sc.Body, module: module, node: sc.node}
 		job.async = (sc.external || module) && sc.node != nil && sc.node.HasAttribute("async")
 		switch {
 		case job.async:
@@ -158,8 +169,8 @@ func (r *Runtime) StartDocument(ctx context.Context, scripts []InlineScript) {
 				r.preload(job.name, nil, creds, complete)
 				return
 			}
-			externalClassicCount++
-			if externalClassicCount > maxExternalClassicScripts {
+			q.external++
+			if q.external > maxExternalClassicScripts {
 				complete(errors.New("external script count limit exceeded"))
 				return
 			}
@@ -363,7 +374,9 @@ func (r *Runtime) runJob(ctx context.Context, job *scriptJob) {
 			}
 			r.handleVMError(deadline, err)
 		} else {
+			r.currentScript = job.node
 			_, err = r.Eval(ctx, job.name, job.body)
+			r.currentScript = nil
 		}
 	}
 	if err != nil && r.opts.OnDiagnostic != nil {

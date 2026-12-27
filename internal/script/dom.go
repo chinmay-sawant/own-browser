@@ -442,6 +442,7 @@ func (r *Runtime) nodeSetInnerHTML(ctx context.Context, this ekuma.Value, args [
 	if err := n.SetInnerHTML(val); err != nil {
 		return nil, err
 	}
+	r.markScriptsStarted(n)
 	return ekuma.Undefined(), nil
 }
 
@@ -707,9 +708,12 @@ func (r *Runtime) nodeSetOuterHTML(ctx context.Context, this ekuma.Value, args [
 	if len(args) >= 1 && !args[0].IsNull() && !args[0].IsUndefined() {
 		val = formatJSValue(args[0])
 	}
+	parent := n.Parent()
+	before := scriptsUnder(parent)
 	if err := n.InsertAdjacentHTML("afterend", val); err != nil {
 		return nil, err
 	}
+	r.markNewScripts(parent, before)
 	n.Remove()
 	return ekuma.Undefined(), nil
 }
@@ -1096,9 +1100,15 @@ func (r *Runtime) nodeInsertAdjacentHTML(ctx context.Context, this ekuma.Value, 
 	if len(args) < 2 {
 		return nil, errors.New("insertAdjacentHTML requires position and html")
 	}
+	scope := n
+	if n.Parent() != nil {
+		scope = n.Parent()
+	}
+	before := scriptsUnder(scope)
 	if err := n.InsertAdjacentHTML(formatJSValue(args[0]), formatJSValue(args[1])); err != nil {
 		return nil, err
 	}
+	r.markNewScripts(scope, before)
 	return ekuma.Undefined(), nil
 }
 

@@ -15,10 +15,9 @@ import (
 	"github.com/chinmay-sawant/own-browser/internal/policy"
 )
 
-// maxScriptBody caps individual JS script responses at 8 MiB (matching maxBody)
-// so large real-world player/SPA bundles (e.g. 3-5 MiB) can load while keeping
-// per-script memory bounded.
-const maxScriptBody = 8 << 20
+// maxScriptBody caps one JS response. It only bounds memory: single-page apps
+// ship bundles of about 10 MiB, which every mainstream browser runs.
+const maxScriptBody = 32 << 20
 
 // Subresource security policy sentinel errors.
 var (

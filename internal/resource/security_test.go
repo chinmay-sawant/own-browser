@@ -444,7 +444,7 @@ func TestKindScriptAndBrokerScriptBodyCap(t *testing.T) {
 		t.Fatalf("KindScript.String() = %q, want %q", got, "script")
 	}
 
-	bigJS := strings.Repeat("a", (8<<20)+1)
+	bigJS := strings.Repeat("a", 32<<20+1)
 	okJS := "console.log('ok');"
 	bigJSON := strings.Repeat("b", (2<<20)+1024)
 
@@ -503,7 +503,7 @@ func TestKindScriptAndBrokerScriptBodyCap(t *testing.T) {
 		t.Fatalf("FetchAsset KindScript non-JS MIME: got %v, want ErrAssetMIME", err)
 	}
 
-	// NewBrokerRouter enforces 8 MiB body cap for JS responses (matching maxBody).
+	// NewBrokerRouter caps JS responses at maxScriptBody.
 	router := client.NewBrokerRouter()
 	b := broker.New(router)
 	originA := mustURL(t, "https://a.test/")
@@ -520,7 +520,7 @@ func TestKindScriptAndBrokerScriptBodyCap(t *testing.T) {
 		URL:  "https://a.test/huge.js",
 		Kind: policy.ResourceScript,
 	}); !errors.Is(err, resource.ErrAssetTooLarge) {
-		t.Fatalf("expected ErrAssetTooLarge for >8MiB JS script, got %v", err)
+		t.Fatalf("expected ErrAssetTooLarge for >32MiB JS script, got %v", err)
 	}
 
 	jsonResp, err := router.Fetch(t.Context(), sess, broker.FetchRequest{
