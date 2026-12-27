@@ -247,6 +247,7 @@
             return !event.defaultPrevented;
         }
         static [Symbol.hasInstance](obj) {
+            if (this !== EventTarget) return Function.prototype[Symbol.hasInstance].call(this, obj);
             if (obj == null || typeof obj !== "object") return false;
             return obj === window || node.isPrototypeOf(obj) || Object.prototype.isPrototypeOf.call(EventTarget.prototype, obj);
         }
@@ -302,13 +303,19 @@
     // and reading nodeType on it throws. instanceof must answer, not throw.
     const nodeTypeOf = obj => { try { return obj.nodeType; } catch { return 0; } };
 
+    // The nodes share one prototype, so built-in interfaces test instances by
+    // hand. A script's subclass inherits the hook and needs the ordinary answer.
+    function brand(ctor, test) {
+        Object.defineProperty(ctor, Symbol.hasInstance, {
+            value(obj) { return this === ctor ? test(obj) : Function.prototype[Symbol.hasInstance].call(this, obj); }
+        });
+    }
+
     function makeNodeCtor(name, matchType) {
         const fn = function() { throw TypeError("Illegal constructor"); };
         Object.defineProperty(fn, "name", {value: name, configurable: true});
         fn.prototype = node;
-        Object.defineProperty(fn, Symbol.hasInstance, {
-            value(obj) { return obj != null && typeof obj === "object" && node.isPrototypeOf(obj) && matchType(nodeTypeOf(obj), obj); }
-        });
+        brand(fn, obj => obj != null && typeof obj === "object" && node.isPrototypeOf(obj) && matchType(nodeTypeOf(obj), obj));
         return fn;
     }
     const isMediaTag = obj => {
@@ -346,9 +353,7 @@
         throw TypeError("Illegal constructor");
     }
     HTMLElement.prototype = node;
-    Object.defineProperty(HTMLElement, Symbol.hasInstance, {
-        value(obj) { return obj != null && typeof obj === "object" && node.isPrototypeOf(obj) && nodeTypeOf(obj) === 1; }
-    });
+    brand(HTMLElement, obj => obj != null && typeof obj === "object" && node.isPrototypeOf(obj) && nodeTypeOf(obj) === 1);
 
     window.Node = Node;
     window.Element = makeNodeCtor("Element", t => t === 1);
@@ -582,12 +587,30 @@
         return window.customElements._defs.get(tag) || null;
     }
 
+    // Page scripts may replace these on Node.prototype (shadow DOM polyfills
+    // do). Reactions and connectedness follow the real tree, as in a browser.
+    const realGetter = name => Object.getOwnPropertyDescriptor(node, name).get;
+    const readChildren = realGetter("childNodes"), readParent = realGetter("parentNode");
+    const childrenOf = n => readChildren.call(n);
+    const parentOfNode = n => readParent.call(n);
+    function rootOf(start, composed) {
+        let cur = start;
+        while (cur) {
+            const parent = parentOfNode(cur);
+            if (parent) cur = parent;
+            else if (composed && shadowHostOf.has(cur)) cur = shadowHostOf.get(cur);
+            else return cur;
+        }
+        return start;
+    }
+    const reallyConnected = n => rootOf(n, true) === globalThis.document;
+
     function walkSubtree(root, fn) {
         if (!root) return;
         fn(root);
         const sr = shadowRoots.get(root);
         if (sr) walkSubtree(sr, fn);
-        const kids = root.childNodes;
+        const kids = childrenOf(root);
         if (kids && kids.length) {
             for (let i = 0; i < kids.length; i++) {
                 walkSubtree(kids[i], fn);
@@ -598,7 +621,7 @@
     // connectedCallback runs once per connection, however many walks see it.
     const connectedElements = new WeakSet();
     function connect(el) {
-        if (connectedElements.has(el) || !el.isConnected || typeof el.connectedCallback !== "function") return;
+        if (connectedElements.has(el) || !reallyConnected(el) || typeof el.connectedCallback !== "function") return;
         connectedElements.add(el);
         el.connectedCallback();
     }
@@ -680,7 +703,13 @@
             return entry.promise;
         }
         upgrade(root) {
-            walkSubtree(root, el => upgradeElement(el));
+            // Constructors rearrange the tree, so pick the candidates first.
+            const candidates = [];
+            walkSubtree(root, el => candidates.push(el));
+            for (const el of candidates) {
+                try { upgradeElement(el); }
+                catch (err) { host.report(err); }
+            }
         }
     }
     window.CustomElementRegistry = CustomElementRegistry;
@@ -688,26 +717,13 @@
 
     // --- Shadow DOM, <slot>, <template>.content & lifecycle hooks ---
     node.getRootNode = function getRootNode(options) {
-        const composed = Boolean(options && options.composed);
-        let cur = this;
-        while (cur) {
-            if (cur.parentNode) {
-                cur = cur.parentNode;
-                continue;
-            }
-            if (composed && shadowHostOf.has(cur)) {
-                cur = shadowHostOf.get(cur);
-                continue;
-            }
-            return cur;
-        }
-        return this;
+        return rootOf(this, Boolean(options && options.composed));
     };
 
     Object.defineProperty(node, "isConnected", {
         configurable: true,
         get() {
-            return this.getRootNode({composed: true}) === globalThis.document;
+            return reallyConnected(this);
         }
     });
 
@@ -880,8 +896,10 @@
         scripts.forEach(runScript);
     }
 
+    host.onParsed(child => { if (reallyConnected(child)) notifyConnected(child); });
+
     // A fragment is emptied by insertion, so remember what it carried.
-    const insertedNodes = child => child && child.nodeType === 11 ? Array.from(child.childNodes) : [child];
+    const insertedNodes = child => child && child.nodeType === 11 ? Array.from(childrenOf(child)) : [child];
 
     function notifyDisconnected(subtree) {
         walkSubtree(subtree, el => {
@@ -903,10 +921,10 @@
     const origAppendChild = node.appendChild;
     if (typeof origAppendChild === "function") {
         node.appendChild = function appendChild(child) {
-            const wasConnected = child && child.isConnected;
+            const wasConnected = child && reallyConnected(child);
             const added = insertedNodes(child);
             const res = origAppendChild.call(this, child);
-            if (this.isConnected && child && !wasConnected) {
+            if (child && !wasConnected && reallyConnected(this)) {
                 added.forEach(notifyConnected);
             }
             return res;
@@ -916,10 +934,10 @@
     const origInsertBefore = node.insertBefore;
     if (typeof origInsertBefore === "function") {
         node.insertBefore = function insertBefore(child, ref) {
-            const wasConnected = child && child.isConnected;
+            const wasConnected = child && reallyConnected(child);
             const added = insertedNodes(child);
             const res = origInsertBefore.call(this, child, ref);
-            if (this.isConnected && child && !wasConnected) {
+            if (child && !wasConnected && reallyConnected(this)) {
                 added.forEach(notifyConnected);
             }
             return res;
@@ -929,10 +947,10 @@
     const origReplaceChild = node.replaceChild;
     if (typeof origReplaceChild === "function") {
         node.replaceChild = function replaceChild(child, old) {
-            const wasConnected = child && child.isConnected;
+            const wasConnected = child && reallyConnected(child);
             const added = insertedNodes(child);
             const res = origReplaceChild.call(this, child, old);
-            if (this.isConnected && child && !wasConnected) {
+            if (child && !wasConnected && reallyConnected(this)) {
                 added.forEach(notifyConnected);
             }
             return res;
@@ -945,18 +963,18 @@
     function watchChildren(parentOf, apply) {
         return function (...args) {
             const parent = parentOf(this, args);
-            if (!parent?.isConnected) return apply.apply(this, args);
-            const before = new Set(parent.childNodes);
+            if (!parent || !reallyConnected(parent)) return apply.apply(this, args);
+            const before = new Set(childrenOf(parent));
             const result = apply.apply(this, args);
-            const after = new Set(parent.childNodes);
+            const after = new Set(childrenOf(parent));
             for (const child of before) if (!after.has(child)) notifyDisconnected(child);
             for (const child of after) if (!before.has(child)) notifyConnected(child);
             return result;
         };
     }
     const self = el => el;
-    const adjacent = (el, [position]) => /^(beforebegin|afterend)$/i.test(position) ? el.parentNode : el;
-    for (const [prop, parentOf] of [["innerHTML", self], ["outerHTML", el => el.parentNode]]) {
+    const adjacent = (el, [position]) => /^(beforebegin|afterend)$/i.test(position) ? parentOfNode(el) : el;
+    for (const [prop, parentOf] of [["innerHTML", self], ["outerHTML", parentOfNode]]) {
         const descriptor = Object.getOwnPropertyDescriptor(node, prop);
         if (descriptor?.set) Object.defineProperty(node, prop, {...descriptor, set: watchChildren(parentOf, descriptor.set)});
     }
@@ -967,9 +985,9 @@
     const origRemoveChild = node.removeChild;
     if (typeof origRemoveChild === "function") {
         node.removeChild = function removeChild(child) {
-            const wasConnected = child && child.isConnected;
+            const wasConnected = child && reallyConnected(child);
             const res = origRemoveChild.call(this, child);
-            if (wasConnected && child && !child.isConnected) {
+            if (wasConnected && child && !reallyConnected(child)) {
                 notifyDisconnected(child);
             }
             return res;
@@ -988,7 +1006,7 @@
                 const newVal = this.getAttribute(attrName);
                 if (oldVal !== newVal) this.attributeChangedCallback(attrName, oldVal, newVal);
             }
-            if (attrName === "src" && isScript(this) && this.isConnected) runScript(this);
+            if (attrName === "src" && isScript(this) && reallyConnected(this)) runScript(this);
             return res;
         };
     }
@@ -1632,7 +1650,7 @@
         if (tag) {
             const tags = {PARAGRAPH: ["P"], HEADING: ["H1", "H2", "H3", "H4", "H5", "H6"], ULIST: ["UL"], OLIST: ["OL"], TABLEROW: ["TR"], TABLECELL: ["TD", "TH"], QUOTE: ["Q", "BLOCKQUOTE"], MOD: ["INS", "DEL"], DLIST: ["DL"]}[tag] ?? [tag];
             stub.prototype = node;
-            Object.defineProperty(stub, Symbol.hasInstance, {value: obj => obj != null && typeof obj === "object" && node.isPrototypeOf(obj) && nodeTypeOf(obj) === 1 && tags.includes(String(obj.tagName).toUpperCase())});
+            brand(stub, obj => obj != null && typeof obj === "object" && node.isPrototypeOf(obj) && nodeTypeOf(obj) === 1 && tags.includes(String(obj.tagName).toUpperCase()));
         }
         window[name] = stub;
     }

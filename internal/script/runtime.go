@@ -253,6 +253,7 @@ type Runtime struct {
 	nextListenerID    uint64
 	jsEvents          map[*loop.Event]ekuma.Value
 	currentScript     *document.Node
+	parsedHook        ekuma.Value
 	startTime         time.Time
 
 	activeCtx context.Context
@@ -385,6 +386,7 @@ func (r *Runtime) Dispose() {
 	r.window = eventTarget{}
 	r.jsEvents = nil
 	r.currentScript = nil
+	r.parsedHook = ekuma.Value{}
 	r.objectCreate = ekuma.Value{}
 	r.nodeProto = ekuma.Value{}
 	r.queueObserverFlush = ekuma.Value{}

@@ -39,7 +39,7 @@ func (r *Runtime) installBrowser(ctx context.Context) error {
 		"dispatch": r.nodeDispatchEvent,
 		"click":    r.nodeClick, "layout": r.layout, "viewport": r.viewport,
 		"classList": r.classList, "style": r.style,
-		"runScript": r.runInsertedScript, "newObserver": r.newObserver, "flush": r.flushObservers,
+		"runScript": r.runInsertedScript, "onParsed": r.onParsed, "newObserver": r.newObserver, "flush": r.flushObservers,
 		"report":        r.reportException,
 		"parseURL":      parseURL,
 		"perfNow":       r.perfNow,

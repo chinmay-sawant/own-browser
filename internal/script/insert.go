@@ -153,6 +153,32 @@ func scriptsUnder(n *document.Node) map[*document.Node]bool {
 	return found
 }
 
+// onParsed keeps the function that upgrades markup the parser attaches.
+func (r *Runtime) onParsed(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if len(args) > 0 {
+		r.parsedHook = args[0]
+	}
+	return ekuma.Undefined(), nil
+}
+
+// upgradeParsed connects custom elements in parser-attached markup, as a
+// browser does while parsing, before any later script runs.
+func (r *Runtime) upgradeParsed(ctx context.Context, n *document.Node) {
+	if r.Disposed() || r.parsedHook.IsUndefined() {
+		return
+	}
+	ctx, cancel := r.executionContext(ctx)
+	defer cancel()
+	wrapper, err := r.wrapNode(ctx, n)
+	if err == nil {
+		_, err = r.parsedHook.Invoke(ctx, wrapper)
+	}
+	if err != nil {
+		r.handleVMError(ctx, err)
+		r.report(r.sourceURL, err)
+	}
+}
+
 // finishInserted runs a fetched script and tells its element how it went. A
 // script that throws still loaded; only a failed fetch or compile is an error.
 func (r *Runtime) finishInserted(job *scriptJob) {

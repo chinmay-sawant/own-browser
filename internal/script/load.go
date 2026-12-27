@@ -344,7 +344,9 @@ func (r *Runtime) progress(ctx context.Context, q *scriptQueue) {
 				for _, child := range tail.children {
 					if _, err := tail.parent.AppendChild(child); err != nil {
 						r.evLoop.ReportError(err)
+						continue
 					}
+					r.upgradeParsed(ctx, child)
 				}
 			}
 		}

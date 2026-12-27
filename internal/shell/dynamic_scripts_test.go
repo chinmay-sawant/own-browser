@@ -47,3 +47,22 @@ func TestInsertedScriptsRun(t *testing.T) {
 		t.Fatalf("markup script ran or order broke: %q", got)
 	}
 }
+
+// Markup that follows a script upgrades as the parser reaches it, before the
+// next script runs.
+func TestParsedElementsAfterAScriptUpgrade(t *testing.T) {
+	page := `<!doctype html><head><script>
+	customElements.define('x-p', class extends HTMLElement{connectedCallback(){console.log('connected ' + this.id)}});
+	</script></head><body><div><x-p id="one"></x-p></div><script>console.log('next script')</script><x-p id="two"></x-p></body>`
+	tr := remoteSiteTransport(func(r *http.Request) (*http.Response, error) {
+		return makeHTTPResp(r, 200, "text/html; charset=utf-8", page), nil
+	})
+	h := newRemoteTestHost(t, RunOptions{SandboxFactory: remoteScriptSandboxFactory(t), DisableAudio: true}, tr)
+	navigateAndWait(t, h, "http://app.test/")
+	_ = h.onTick(t.Context())
+
+	want := []string{"connected one", "next script", "connected two"}
+	if got := h.live.runtime.Console().Entries(); !slices.Equal(got, want) {
+		t.Fatalf("console = %q, want %q (msg=%q)", got, want, h.message)
+	}
+}

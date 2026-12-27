@@ -913,3 +913,34 @@ func TestCustomElementsStartHoweverTheyAreInserted(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomElementUpgradeAndInstanceof(t *testing.T) {
+	rt := browserRuntime(t, `<x-mover></x-mover><div id="box"><x-moved></x-moved></div><x-bad></x-bad><x-after></x-after>`, Options{OnDiagnostic: func(Diagnostic) {}})
+	runJS(t, rt, `
+		class Plain extends HTMLElement {}
+		class Target extends EventTarget {}
+		const div = document.createElement("div");
+		console.log(div instanceof Plain, div instanceof Target, div instanceof HTMLElement, div instanceof EventTarget, div instanceof HTMLDivElement);
+		let moved = 0, after = 0;
+		customElements.define("x-mover", class extends HTMLElement { constructor() { super(); const m = document.querySelector("x-moved"); if (m) document.body.appendChild(m); } });
+		customElements.define("x-moved", class extends HTMLElement { constructor() { super(); moved++; } });
+		customElements.define("x-bad", class extends HTMLElement { constructor() { super(); throw new Error("bad"); } });
+		customElements.define("x-after", class extends HTMLElement { constructor() { super(); after++; } });
+		console.log(moved, after, document.querySelector("x-after") instanceof customElements.get("x-after"));
+	`)
+	checkLog(t, rt, "false false true true true", "1 1 true")
+}
+
+// Polyfills replace tree accessors. The browser's own walk must not use them.
+func TestPatchedTreeAccessorsDoNotHideElements(t *testing.T) {
+	rt := browserRuntime(t, `<div id="host"></div>`, Options{})
+	runJS(t, rt, `
+		const host = document.getElementById("host"), box = document.createElement("div");
+		box.innerHTML = "<x-hidden></x-hidden>";
+		Object.defineProperty(Node.prototype, "childNodes", {configurable: true, get() { return []; }});
+		Object.defineProperty(Node.prototype, "parentNode", {configurable: true, get() { return null; }});
+		customElements.define("x-hidden", class extends HTMLElement { connectedCallback() { console.log("connected", this.isConnected); } });
+		host.appendChild(box);
+	`)
+	checkLog(t, rt, "connected true")
+}
