@@ -272,6 +272,7 @@ func (h *browserHost) flushLive(ctx context.Context, p *livePage) error {
 	}
 	if outcome != 0 {
 		p.lastPatch = outcome
+		p.runtime.DidRender(ctx)
 		if outcome == render.PatchRebuilt {
 			p.rebuilds++
 			if p.focus != nil {

@@ -2133,30 +2133,106 @@
             this.takeRecords = observer.takeRecords;
         }
     };
-    window.ResizeObserver = class ResizeObserver {
+    // Resize and intersection observers report once when a target is observed,
+    // then whenever a new layout changes the answer.
+    const layoutObservers = new Set();
+    let observationQueued = false;
+    function deliverObservations() {
+        observationQueued = false;
+        for (const observer of [...layoutObservers]) {
+            try { observer._check(); }
+            catch (err) { host.report(err); }
+        }
+    }
+    function queueObservations() {
+        if (observationQueued || !layoutObservers.size) return;
+        observationQueued = true;
+        schedule(deliverObservations);
+    }
+    host.onRendered(queueObservations);
+    const rectOf = target => {
+        try { return target.getBoundingClientRect(); }
+        catch { return {x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0}; }
+    };
+
+    class LayoutObserver {
         constructor(callback) {
             if (typeof callback !== "function") throw TypeError("callback must be a function");
             this._callback = callback;
-            this._targets = new Set();
+            this._targets = new Map(); // target -> last reported state
         }
-        observe(target) { this._targets.add(target); }
-        unobserve(target) { this._targets.delete(target); }
-        disconnect() { this._targets.clear(); }
+        observe(target) {
+            this._targets.set(target, undefined);
+            layoutObservers.add(this);
+            queueObservations();
+        }
+        unobserve(target) {
+            this._targets.delete(target);
+            if (!this._targets.size) layoutObservers.delete(this);
+        }
+        disconnect() {
+            this._targets.clear();
+            layoutObservers.delete(this);
+        }
+        _check() {
+            const entries = [];
+            for (const [target, last] of this._targets) {
+                const rect = rectOf(target);
+                const [state, entry] = this._measure(target, rect);
+                if (state === last) continue;
+                this._targets.set(target, state);
+                entries.push(entry);
+            }
+            if (entries.length) this._callback.call(this, entries, this);
+        }
+    }
+
+    window.ResizeObserver = class ResizeObserver extends LayoutObserver {
+        _measure(target, rect) {
+            const {width, height} = rect;
+            const box = [{inlineSize: width, blockSize: height}];
+            const contentRect = {x: 0, y: 0, top: 0, left: 0, width, height, right: width, bottom: height};
+            return [width + "x" + height, {target, contentRect, borderBoxSize: box, contentBoxSize: box, devicePixelContentBoxSize: box}];
+        }
     };
-    window.IntersectionObserver = class IntersectionObserver {
+    window.IntersectionObserver = class IntersectionObserver extends LayoutObserver {
         constructor(callback, options = {}) {
-            if (typeof callback !== "function") throw TypeError("callback must be a function");
-            this._callback = callback;
+            super(callback);
             this.root = options?.root ?? null;
             this.rootMargin = options?.rootMargin ?? "0px 0px 0px 0px";
             const th = options?.threshold ?? 0;
-            this.thresholds = Array.isArray(th) ? th.slice() : [th];
-            this._targets = new Set();
+            this.thresholds = (Array.isArray(th) ? th.slice() : [th]).sort((a, b) => a - b);
         }
-        observe(target) { this._targets.add(target); }
-        unobserve(target) { this._targets.delete(target); }
-        disconnect() { this._targets.clear(); }
         takeRecords() { return []; }
+        _measure(target, rect) {
+            const m = String(this.rootMargin).trim().split(/\s+/).map(v => parseFloat(v) || 0);
+            const top = m[0] ?? 0, right = m[1] ?? top, bottom = m[2] ?? top, left = m[3] ?? right;
+            const view = this.root ? rectOf(this.root) : {top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight};
+            const root = {top: view.top - top, left: view.left - left, right: view.right + right, bottom: view.bottom + bottom};
+            const w = Math.min(rect.right, root.right) - Math.max(rect.left, root.left);
+            const h = Math.min(rect.bottom, root.bottom) - Math.max(rect.top, root.top);
+            const isIntersecting = target.isConnected && w >= 0 && h >= 0;
+            const area = rect.width * rect.height;
+            const ratio = !isIntersecting ? 0 : area ? (w * h) / area : 1;
+            const step = isIntersecting ? this.thresholds.filter(t => ratio >= t).length : -1;
+            const visible = {top: Math.max(rect.top, root.top), left: Math.max(rect.left, root.left), width: Math.max(0, w), height: Math.max(0, h)};
+            return [step, {target, isIntersecting, intersectionRatio: ratio, boundingClientRect: rect, intersectionRect: visible, rootBounds: root, time: performance.now()}];
+        }
+    };
+
+    window.postMessage = function postMessage(data) {
+        schedule(() => {
+            const ev = new CustomEvent("message");
+            ev.data = data;
+            ev.origin = window.location?.origin ?? "";
+            ev.source = window;
+            ev.ports = [];
+            if (typeof window.onmessage === "function") {
+                try { window.onmessage.call(window, ev); }
+                catch (err) { host.report(err); }
+            }
+            window.dispatchEvent(ev);
+        });
     };
 
     doc.implementation = {

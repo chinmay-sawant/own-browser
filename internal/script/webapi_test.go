@@ -1,6 +1,8 @@
 package script
 
 import (
+	"context"
+	"github.com/chinmay-sawant/own-browser/internal/document"
 	"regexp"
 	"strings"
 	"testing"
@@ -954,4 +956,26 @@ func TestElementConstructors(t *testing.T) {
 		console.log(o.tagName, o.textContent, o.getAttribute("value"), o.hasAttribute("selected"));
 	`)
 	checkLog(t, rt, "true /beep.mp3 auto function", "OPTION One 1 true")
+}
+
+func TestObserversAndPostMessageDeliver(t *testing.T) {
+	size := 40.0
+	rt := browserRuntime(t, `<div id="d"></div>`, Options{Layout: func(context.Context, *document.Node) (Layout, error) {
+		return Layout{Width: size, Height: size}, nil
+	}})
+	runJS(t, rt, `
+		const d = document.getElementById("d");
+		new ResizeObserver(e => console.log("size " + e[0].contentRect.width)).observe(d);
+		new IntersectionObserver(e => console.log("seen " + e[0].isIntersecting)).observe(d);
+		addEventListener("message", e => console.log("message " + e.data));
+		postMessage("hi", "*");
+	`)
+	rt.Loop().Tick()
+	checkLog(t, rt, "size 40", "seen true", "message hi")
+
+	// A new layout reports only what changed.
+	size = 60
+	rt.DidRender(t.Context())
+	rt.Loop().Tick()
+	checkLog(t, rt, "size 60")
 }

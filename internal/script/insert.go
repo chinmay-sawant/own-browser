@@ -179,6 +179,27 @@ func (r *Runtime) upgradeParsed(ctx context.Context, n *document.Node) {
 	}
 }
 
+// onRendered keeps the function that re-checks layout observers.
+func (r *Runtime) onRendered(_ context.Context, _ ekuma.Value, args []ekuma.Value) (any, error) {
+	if len(args) > 0 {
+		r.renderedHook = args[0]
+	}
+	return ekuma.Undefined(), nil
+}
+
+// DidRender tells the page that a new layout exists.
+func (r *Runtime) DidRender(ctx context.Context) {
+	if r.Disposed() || r.renderedHook.IsUndefined() {
+		return
+	}
+	ctx, cancel := r.executionContext(ctx)
+	defer cancel()
+	if _, err := r.renderedHook.Invoke(ctx); err != nil {
+		r.handleVMError(ctx, err)
+		r.report(r.sourceURL, err)
+	}
+}
+
 // finishInserted runs a fetched script and tells its element how it went. A
 // script that throws still loaded; only a failed fetch or compile is an error.
 func (r *Runtime) finishInserted(job *scriptJob) {
