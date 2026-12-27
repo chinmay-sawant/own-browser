@@ -826,3 +826,24 @@ func TestHTMLMediaElementAndMSE(t *testing.T) {
 		t.Fatalf("load test failed; got:\n%s", strings.Join(entries, "\n"))
 	}
 }
+
+// Polyfills patch these standard prototypes, so each must exist and be its own.
+func TestDOMPrototypesScriptsPatch(t *testing.T) {
+	rt := browserRuntime(t, `<div id="d"></div>`, Options{})
+	runJS(t, rt, `
+		console.log(["Text", "Comment", "CDATASection", "ProcessingInstruction"].every(n => !!window[n].prototype));
+		Window.prototype.patched = 1;
+		console.log(window.patched, ({}).patched === undefined, window instanceof EventTarget);
+		const d = document.getElementById("d");
+		let seen = 0;
+		for (const target of [window, d, {}]) {
+			const fn = () => seen++;
+			EventTarget.prototype.addEventListener.call(target, "ping", fn);
+			EventTarget.prototype.dispatchEvent.call(target, new Event("ping"));
+			EventTarget.prototype.removeEventListener.call(target, "ping", fn);
+			EventTarget.prototype.dispatchEvent.call(target, new Event("ping"));
+		}
+		console.log(seen);
+	`)
+	checkLog(t, rt, "true", "1 true true", "3")
+}

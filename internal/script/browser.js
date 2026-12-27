@@ -188,38 +188,49 @@
         }
     }
 
+    // window and nodes keep their listeners in the host, not in this class.
+    const isHostTarget = obj => obj === window || node.isPrototypeOf(obj);
+
     class EventTarget {
         constructor() {
             this._listeners = new Map();
         }
         addEventListener(type, listener, options) {
+            const self = this ?? window;
+            if (isHostTarget(self)) return host.on.call(self, type, listener, options);
             if (typeof listener !== "function") return;
             const t = String(type);
             const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
             const once = typeof options === "object" && options !== null ? Boolean(options.once) : false;
-            let list = this._listeners.get(t);
-            if (!list) { list = []; this._listeners.set(t, list); }
+            // Scripts borrow this method for objects the constructor never ran on.
+            if (!self._listeners) self._listeners = new Map();
+            let list = self._listeners.get(t);
+            if (!list) { list = []; self._listeners.set(t, list); }
             if (list.some(item => item.fn === listener && item.capture === capture)) return;
             list.push({fn: listener, capture, once});
         }
         removeEventListener(type, listener, options) {
+            const self = this ?? window;
+            if (isHostTarget(self)) return host.off.call(self, type, listener, options);
             if (typeof listener !== "function") return;
             const t = String(type);
             const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
-            const list = this._listeners.get(t);
+            const list = self._listeners?.get(t);
             if (!list) return;
             const idx = list.findIndex(item => item.fn === listener && item.capture === capture);
             if (idx >= 0) list.splice(idx, 1);
         }
         dispatchEvent(event) {
+            const self = this ?? window;
+            if (isHostTarget(self)) return host.dispatch.call(self, event);
             if (!event || typeof event !== "object") throw TypeError("dispatchEvent requires an Event");
-            event._target = this;
-            event._currentTarget = this;
+            event._target = self;
+            event._currentTarget = self;
             event._eventPhase = Event.AT_TARGET;
             event._defaultPrevented = false;
             event._propagationStopped = false;
             event._immediatePropagationStopped = false;
-            const list = this._listeners.get(String(event.type));
+            const list = self._listeners?.get(String(event.type));
             if (list) {
                 for (const item of [...list]) {
                     if (event._immediatePropagationStopped) break;
@@ -227,7 +238,7 @@
                         const idx = list.indexOf(item);
                         if (idx >= 0) list.splice(idx, 1);
                     }
-                    try { item.fn.call(this, event); }
+                    try { item.fn.call(self, event); }
                     catch (err) { host.report(err); }
                 }
             }
@@ -369,11 +380,17 @@
     window.HTMLDocument = window.Document;
     window.DocumentFragment = makeNodeCtor("DocumentFragment", t => t === 11);
     window.ShadowRoot = makeNodeCtor("ShadowRoot", t => t === 11);
-    window.CharacterData = makeNodeCtor("CharacterData", t => t === 3 || t === 8);
+    window.CharacterData = makeNodeCtor("CharacterData", t => t === 3 || t === 4 || t === 7 || t === 8);
     window.Text = makeNodeCtor("Text", t => t === 3);
     window.Comment = makeNodeCtor("Comment", t => t === 8);
+    // Scripts patch these prototypes even though HTML documents rarely hold such nodes.
+    window.CDATASection = makeNodeCtor("CDATASection", t => t === 4);
+    window.ProcessingInstruction = makeNodeCtor("ProcessingInstruction", t => t === 7);
     function Window() { throw TypeError("Illegal constructor"); }
-    Window.prototype = Object.getPrototypeOf(window) || window;
+    // Window.prototype must be its own object: scripts patch it, and sharing
+    // Object.prototype would put those patches on every object in the page.
+    Window.prototype = Object.create(EventTarget.prototype, {constructor: {value: Window, configurable: true, writable: true}});
+    Object.setPrototypeOf(window, Window.prototype);
     window.Window = Window;
     window.NodeFilter = Object.freeze({
         SHOW_ALL: 0xFFFFFFFF,
