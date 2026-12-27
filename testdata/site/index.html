@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Reader</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; color: #17283b; background: white; }
+    .card { padding: 16px; background: #dcecff; }
+    h1 { margin: 0 0 12px; font-size: 28px; }
+    p { font-size: 18px; line-height: 26px; }
+    .gap { height: 720px; }
+  </style>
+</head>
+<body>
+  <div id="card" class="card">
+    <h1 id="heading">A small reader</h1>
+    <p id="literal">Keep {{.Title}} exactly as written when this line wraps on a narrow screen.</p>
+    <a id="next" href="next.html">Read chapter two</a>
+  </div>
+  <div class="gap"></div>
+  <a id="bottom" href="#heading">Return to heading</a>
+</body>
+</html>

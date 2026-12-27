@@ -1,0 +1,109 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WPT Web API Globals</title></head>
+<body>
+  <output id="status">pending</output>
+  <script>
+    const failures = [];
+    function check(name, cond) {
+      if (!cond) failures.push(name);
+    }
+
+    try {
+      // self & top
+      check("self===window", self === window);
+      check("top===window", top === window);
+
+      // matchMedia
+      const mql = window.matchMedia("(min-width: 100px)");
+      check("matchMedia-obj", !!mql && typeof mql.matches === "boolean");
+      check("matchMedia-matches", mql && mql.matches === true);
+      check("matchMedia-media", mql && mql.media === "(min-width: 100px)");
+
+      // new Image(w, h)
+      const img = new Image(16, 16);
+      check("Image-tag", img && (img.tagName === "IMG" || img.nodeName === "IMG"));
+      check("Image-dims", img && Number(img.width || img.getAttribute("width")) === 16 && Number(img.height || img.getAttribute("height")) === 16);
+
+      // performance.now()
+      const t0 = performance.now();
+      check("perf-now", typeof t0 === "number" && t0 >= 0);
+
+      // atob / btoa
+      check("base64-roundtrip", atob(btoa("hello")) === "hello");
+
+      // TextEncoder / TextDecoder
+      const enc = new TextEncoder();
+      const dec = new TextDecoder();
+      const bytes = enc.encode("hello world");
+      check("TextEncoder-len", bytes && bytes.length === 11);
+      check("TextDecoder-roundtrip", dec.decode(bytes) === "hello world");
+
+      // crypto.randomUUID + crypto.getRandomValues
+      const uuid = crypto.randomUUID();
+      check("crypto-uuid", typeof uuid === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(uuid));
+      const buf = new Uint8Array(16);
+      const retBuf = crypto.getRandomValues(buf);
+      let nonZero = 0;
+      for (let i = 0; i < retBuf.length; i++) {
+        if (retBuf[i] !== 0) nonZero++;
+      }
+      check("crypto-getRandomValues", retBuf.length === 16 && nonZero > 0);
+
+      // structuredClone (nested object + array + Date)
+      const origDate = new Date("2025-02-01T12:00:00.000Z");
+      const orig = { a: 1, nested: { arr: [1, 2, 3], when: origDate } };
+      const cloned = structuredClone(orig);
+      cloned.nested.arr.push(4);
+      cloned.nested.a = 99;
+      check("structuredClone-copy", cloned !== orig && cloned.nested !== orig.nested && orig.nested.arr.length === 3 && cloned.nested.arr.length === 4);
+      check("structuredClone-date", cloned.nested.when instanceof Date && cloned.nested.when.getTime() === origDate.getTime() && cloned.nested.when !== origDate);
+
+      // Headers
+      const h = new Headers({ "Content-Type": "text/plain", "X-Init": "1" });
+      h.append("X-Custom", "a");
+      h.set("X-Init", "2");
+      check("Headers-get-ci", h.get("content-type") === "text/plain" && h.get("x-init") === "2");
+      check("Headers-has", h.has("x-custom") === true);
+      h.delete("x-custom");
+      check("Headers-delete", h.has("x-custom") === false);
+
+      // AbortSignal.abort()
+      const sig = AbortSignal.abort("cancelled");
+      check("AbortSignal-abort", !!sig && sig.aborted === true);
+
+      // ResizeObserver & IntersectionObserver
+      const ro = new ResizeObserver(() => {});
+      ro.observe(document.body);
+      ro.unobserve(document.body);
+      ro.disconnect();
+      check("ResizeObserver", true);
+
+      const io = new IntersectionObserver(() => {});
+      io.observe(document.body);
+      io.unobserve(document.body);
+      io.disconnect();
+      check("IntersectionObserver", true);
+
+      // URLSearchParams: keys, values, forEach, sort, size
+      const sp = new URLSearchParams("b=2&a=1&c=3");
+      check("URLSearchParams-size", sp.size === 3);
+      sp.sort();
+      const keys = [];
+      for (const k of sp.keys()) keys.push(k);
+      const vals = [];
+      for (const v of sp.values()) vals.push(v);
+      const pairs = [];
+      sp.forEach((v, k) => pairs.push(k + "=" + v));
+      check("URLSearchParams-sort-keys", keys.join(",") === "a,b,c");
+      check("URLSearchParams-values", vals.join(",") === "1,2,3");
+      check("URLSearchParams-forEach", pairs.join("&") === "a=1&b=2&c=3");
+    } catch (err) {
+      failures.push("exception:" + (err && err.message ? err.message : String(err)));
+    }
+
+    document.getElementById("status").textContent =
+      failures.length === 0 ? "PASS" : "FAIL:" + failures.join(",");
+  </script>
+</body>
+</html>

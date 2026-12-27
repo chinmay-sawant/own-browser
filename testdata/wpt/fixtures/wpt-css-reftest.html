@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>WPT CSS Reftest Geometry</title>
+  <style>
+    body { margin: 0; padding: 0; }
+    #box { width: 200px; height: 80px; }
+    #inline { display: inline-block; width: 90px; height: 30px; }
+  </style>
+</head>
+<body>
+  <div id="box"><span id="inline">Text</span></div>
+  <output id="status">pending</output>
+  <script>
+    const box = document.getElementById("box").getBoundingClientRect();
+    const inl = document.getElementById("inline").getBoundingClientRect();
+    const ok = Math.round(box.width) === 200 && Math.round(box.height) === 80 &&
+      Math.round(inl.width) === 90 && Math.round(inl.height) === 30;
+    document.getElementById("status").textContent =
+      ok ? "PASS" : "FAIL:" + box.width + "x" + box.height + "," + inl.width + "x" + inl.height;
+  </script>
+</body>
+</html>

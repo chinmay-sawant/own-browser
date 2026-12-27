@@ -4,7 +4,7 @@
 
 > **Parent** [Desktop preview](README.md)
 >
-> **Status** Open, no implementation evidence yet
+> **Status** Passed for the embedded fixtures on Linux under Xvfb
 >
 > **Estimated effort** 4–8 developer days for click, keyboard, timers and first-frame scheduling.
 
@@ -73,39 +73,49 @@ For native scheduling, inspect [Page.WantFrameAt](https://github.com/chinmay-saw
 
 ### 5.1 Bridge input
 
-- [ ] P05.01 Map pointer coordinates through viewport offset, scroll, scale and clipping to the deepest hit node. Test an overlapping child and a scrolled link.
-- [ ] P05.02 Implement `addEventListener` and `removeEventListener` with listener identity and capture matching. Check duplicate registration and removal during dispatch.
-- [ ] P05.03 Build a stable event path. Assert capture, target and bubble order with nested listeners, including `target` and `currentTarget`.
-- [ ] P05.04 Implement `once` and propagation stops. Verify the first callback can remove itself without skipping unrelated listeners.
-- [ ] P05.05 Dispatch a cancelable click before following an anchor. `preventDefault()` suppresses one navigation while uncancelled activation follows exactly once.
-- [ ] P05.06 Route focus, blur, keydown, keyup, input and change through the focused control. Check a typed character reaches the value before the input listener reads it.
-- [ ] P05.07 Activate the counter using Space and Enter. Verify each activation increments once and Ctrl+L always remains a shell command.
+- [x] P05.01 Map pointer coordinates through viewport offset, scroll, scale and clipping to the deepest hit node. Test an overlapping child and a scrolled link.
+- [x] P05.02 Implement `addEventListener` and `removeEventListener` with listener identity and capture matching. Check duplicate registration and removal during dispatch.
+- [x] P05.03 Build a stable event path. Assert capture, target and bubble order with nested listeners, including `target` and `currentTarget`.
+- [x] P05.04 Implement `once` and propagation stops. Verify the first callback can remove itself without skipping unrelated listeners.
+- [x] P05.05 Dispatch a cancelable click before following an anchor. `preventDefault()` suppresses one navigation while uncancelled activation follows exactly once.
+- [x] P05.06 Route focus, blur, keydown, keyup, input and change through the focused control. Check a typed character reaches the value before the input listener reads it.
+- [x] P05.07 Activate the counter using Space and Enter. Verify each activation increments once and Ctrl+L always remains a shell command.
 
 ### 5.2 Define event loop ownership
 
-- [ ] P05.08 Serialize VM entry, document mutations and rendering on the owning loop. Network and clock workers post messages with the document generation.
-- [ ] P05.09 Characterize Ekuma's promise job draining at the outermost host call. Compare the D2 order with a reference browser before implementing `queueMicrotask`.
-- [ ] P05.10 Implement `setTimeout` and `clearTimeout` using a monotonic clock. Check zero-delay callbacks run after the current task and cancelled handles never fire.
-- [ ] P05.11 Implement `setInterval` and cancellation inside a callback. Bound catch-up after a long pause and test closing a tab with an active interval.
-- [ ] P05.12 Implement `requestAnimationFrame` and cancellation. Callbacks queued from a frame run on the next frame with a fresh timestamp.
-- [ ] P05.13 Coalesce pending document writes before paint. A synchronous geometry read must flush pending layout changes without presenting a half-updated frame.
-- [ ] P05.14 Wake the parked window on the next timer or network completion. Measure idle updates with no timers and verify a single delayed update needs no pointer movement.
-- [ ] P05.15 Dispatch `DOMContentLoaded` once after parsing and eligible scripts. Dispatch `load` after participating resources settle, including failures. Verify order with a delayed image.
-- [ ] P05.16 Deliver scroll and resize events using the latest viewport values. Test listener mutations do not recurse indefinitely in the same frame.
+- [x] P05.08 Serialize VM entry, document mutations and rendering on the owning loop. Network and clock workers post messages with the document generation.
+- [x] P05.09 Characterize Ekuma's promise job draining at the outermost host call. Compare the D2 order with a reference browser before implementing `queueMicrotask`.
+- [x] P05.10 Implement `setTimeout` and `clearTimeout` using a monotonic clock. Check zero-delay callbacks run after the current task and cancelled handles never fire.
+- [x] P05.11 Implement `setInterval` and cancellation inside a callback. Bound catch-up after a long pause and test closing a tab with an active interval.
+- [x] P05.12 Implement `requestAnimationFrame` and cancellation. Callbacks queued from a frame run on the next frame with a fresh timestamp.
+- [x] P05.13 Coalesce pending document writes before paint. A synchronous geometry read must flush pending layout changes without presenting a half-updated frame.
+- [x] P05.14 Wake the parked window on the next timer or network completion. Measure idle updates with no timers and verify a single delayed update needs no pointer movement.
+- [x] P05.15 Dispatch `DOMContentLoaded` once after parsing and eligible scripts. Dispatch `load` after participating resources settle, including failures. Verify order with a delayed image.
+- [x] P05.16 Deliver scroll and resize events using the latest viewport values. Test listener mutations do not recurse indefinitely in the same frame.
 
 ### 5.3 Find double delivery and missed wakeups
 
-- [ ] P05.17 Add `TestFrameQueueReentry` using the four fake timestamps above. Verify B never fires and C sees 32 ms.
-- [ ] P05.18 Record a physical activation ID at the input boundary. Confirm pointer up and button default activation do not both increment D2.
-- [ ] P05.19 Schedule a 500 ms timer then insert a 10 ms timer. Assert the next requested deadline moves forward to 10 ms.
-- [ ] P05.20 Navigate during a capture listener. Confirm the disposed document causes no callback against the new document.
-- [ ] P05.21 Throw from one listener while a second records its invocation. Inspect the reported error and verify subsequent input still works.
+- [x] P05.17 Add `TestFrameQueueReentry` using the four fake timestamps above. Verify B never fires and C sees 32 ms.
+- [x] P05.18 Record a physical activation ID at the input boundary. Confirm pointer up and button default activation do not both increment D2.
+- [x] P05.19 Schedule a 500 ms timer then insert a 10 ms timer. Assert the next requested deadline moves forward to 10 ms.
+- [x] P05.20 Navigate during a capture listener. Confirm the disposed document causes no callback against the new document.
+- [x] P05.21 Throw from one listener while a second records its invocation. Inspect the reported error and verify subsequent input still works.
 
 ### 5.4 Evidence and exit
 
 Save the input source, target, listener path, callback order, document generation and last presented count. Use a fake clock for ordering and a separate desktop run for actual wakeups. A call to the pure queue cannot prove the window wakes.
 
-- [ ] P05.G Run `go test -race ./internal/loop ./internal/script ./internal/shell -count=1 -v`. Attach the ordered callback trace, three-click frame showing 3, keyboard frame showing 5, and both repository results.
+- [x] P05.G Run `go test -race ./internal/loop ./internal/script ./internal/shell -count=1 -v`. Attach the ordered callback trace, three-click frame showing 3, keyboard frame showing 5, and both repository results.
+
+## Observations
+
+Local changes on 7ed48b1, Go 1.27.5, Xvfb, OwnFrame 85c578f7, Blinkless 23fdf29 and Skialess 2e95b63. The gate command above, `make lint` and `make test` passed.
+
+TestHostD2 recorded generation 1, button handle {2 5}, activations 1–5 and one click → promise → microtask → timer per activation. TestHostNestedHit verified capture → target → bubble. TestNativeAndScriptJobCheckpoints matched Chrome 143. Native jobs ran before bubbling and script-triggered jobs after bubbling. TestHostDelayedLoad used a gated mock image for both 200 and 404. TestHostDeadlines checked 500 ms → 10 ms preemption and two separate frames.
+
+With xdotool and the desktop -dev flag, three clicks showed [3](evidence/05/click3.png), Space showed [4](evidence/05/space.png) and Enter showed [5](evidence/05/enter.png). [Waiting](evidence/05/waiting.png) changed to [Timer fired](evidence/05/fired.png) without input. A [scrolled, zoomed link](evidence/05/cancel.png) cancelled the first click and followed the second.
+
+With ownframe_debug and DevTools open at 1280×720, removing the idle tick reduced D2 from 8 to about 1 present/s. Two matched six-second /proc samples measured 5.48–5.98% of one core idle before and 2.16–2.66% after. During 24 clicks per sample CPU was 21.10–21.76% before and 21.26–21.42% after. Peak sampled RSS after the change was 194.8 MiB. A separate profiled run reached 48.74% CPU, dominated by native calls. [Frame panel](evidence/05/app3-1.png)
 
 ## Dependencies
 

@@ -1,0 +1,243 @@
+
+html { scroll-padding-top: 82px !important; scrollbar-width: auto !important; scrollbar-color: #8ea3b2 #edf2f6 !important; }
+#ob-chrome, #ob-chrome * { box-sizing: border-box !important; font-family: sans-serif !important; }
+#ob-chrome {
+  position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; z-index: 999999 !important;
+  height: 82px !important; overflow: hidden !important;
+  background: #edf2f6 !important; border-bottom: 1px solid #c6d3dc !important;
+  color: #1f3343 !important; padding: 3px 8px 3px 8px !important; margin: 0 !important;
+}
+#ob-tabs {
+  display: flex !important; align-items: center !important; flex-wrap: nowrap !important;
+  gap: 4px !important; overflow: hidden !important; height: 24px !important;
+  margin: 0 0 3px 0 !important; padding: 0 !important;
+}
+#ob-tab-list {
+  display: flex !important; align-items: center !important; flex-wrap: nowrap !important;
+  flex: 0 1 auto !important; min-width: 0 !important; gap: 4px !important;
+  overflow: hidden !important; height: 24px !important; margin: 0 !important; padding: 0 !important;
+}
+#ob-chrome .ob-tab {
+  display: inline-flex !important; align-items: center !important; flex: 0 1 180px !important;
+  min-width: 44px !important; max-width: 180px !important; height: 22px !important;
+  padding: 0 2px 0 0 !important; margin: 0 !important; overflow: hidden !important;
+  border: 1px solid transparent !important; border-radius: 8px !important;
+  background: transparent !important; color: #365063 !important;
+}
+#ob-chrome .ob-tab:hover { background: #dce7ef !important; }
+#ob-chrome .ob-tab.ob-tab-active {
+  background: #ffffff !important; border-color: #c6d3dc !important; color: #1f3343 !important;
+  font-weight: 600 !important;
+}
+#ob-chrome .ob-tab-select {
+  flex: 1 1 auto !important; min-width: 0 !important; display: inline-flex !important;
+  align-items: center !important; height: 20px !important; padding: 0 4px 0 7px !important;
+  margin: 0 !important; border: none !important; background: transparent !important;
+  color: inherit !important; font-size: 11px !important; line-height: 20px !important;
+  text-align: left !important; cursor: pointer !important; overflow: hidden !important;
+  white-space: nowrap !important; text-overflow: ellipsis !important;
+}
+#ob-chrome .ob-tab-title {
+  display: block !important; min-width: 0 !important; overflow: hidden !important;
+  white-space: nowrap !important; text-overflow: ellipsis !important;
+}
+#ob-chrome .ob-tab-close {
+  flex: 0 0 auto !important; display: inline-flex !important; align-items: center !important;
+  justify-content: center !important; width: 16px !important; height: 16px !important;
+  padding: 0 !important; margin: 0 1px 0 0 !important; border: none !important;
+  border-radius: 4px !important; background: transparent !important; color: #5a7081 !important;
+  font-size: 12px !important; line-height: 16px !important; cursor: pointer !important;
+}
+#ob-chrome .ob-tab-close:hover { background: #cfe4f0 !important; color: #a73620 !important; }
+#ob-chrome .ob-tab-new {
+  flex: 0 0 auto !important; display: inline-flex !important; align-items: center !important;
+  justify-content: center !important; width: 22px !important; height: 22px !important;
+  padding: 0 !important; margin: 0 !important; border: none !important;
+  border-radius: 11px !important; background: transparent !important; color: #155c73 !important;
+  font-size: 14px !important; line-height: 20px !important; cursor: pointer !important;
+}
+#ob-chrome .ob-tab-new:hover { background: #dce7ef !important; }
+#ob-nav {
+  display: flex !important; align-items: center !important; flex-wrap: nowrap !important;
+  gap: 5px !important; overflow: hidden !important;
+  margin: 0 0 3px 0 !important; padding: 0 !important; height: 26px !important;
+}
+#ob-chrome .ob-icon-btn {
+  flex: 0 0 auto !important;
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  width: 24px !important; height: 24px !important; padding: 0 !important; margin: 0 !important;
+  border: 1px solid transparent !important; border-radius: 5px !important;
+  background: transparent !important; color: #1f3343 !important; cursor: pointer !important;
+}
+#ob-chrome .ob-icon-btn:hover { background: #dce7ef !important; border-color: #c6d3dc !important; }
+#ob-chrome .ob-icon-btn.ob-off { color: #9ab0bf !important; }
+#ob-chrome .ob-icon-btn.ob-active { background: #155c73 !important; color: #ffffff !important; border-color: #155c73 !important; }
+#ob-chrome .ob-icon-btn.ob-stop { color: #a73620 !important; }
+#ob-chrome .ob-stop-js-btn {
+  flex: 0 0 auto !important;
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  height: 24px !important; padding: 0 8px !important; margin: 0 !important;
+  border: 1px solid #c6d3dc !important; border-radius: 12px !important;
+  background: #ffffff !important; color: #a73620 !important;
+  font-size: 11px !important; font-weight: 600 !important; line-height: 22px !important;
+  cursor: pointer !important; white-space: nowrap !important;
+}
+#ob-chrome .ob-stop-js-btn:hover { background: #fbeae7 !important; border-color: #a73620 !important; }
+#ob-addr-wrap {
+  flex: 1 1 auto !important; min-width: 80px !important; overflow: hidden !important;
+  display: flex !important; align-items: center !important;
+  height: 24px !important; background: #ffffff !important;
+  border: 1px solid #c6d3dc !important; border-radius: 12px !important;
+  padding: 0 3px 0 8px !important; gap: 5px !important;
+}
+#ob-chrome .ob-scheme {
+  flex: 0 0 auto !important;
+  display: inline-flex !important; align-items: center !important; color: #155c73 !important;
+}
+#ob-address {
+  flex: 1 1 auto !important; min-width: 0 !important; height: 20px !important; padding: 0 4px !important; margin: 0 !important;
+  border: none !important; outline: none !important; background: transparent !important;
+  color: #1f3343 !important; font-size: 12px !important; line-height: 20px !important;
+}
+#ob-chrome .ob-go-btn {
+  flex: 0 0 auto !important;
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  width: 20px !important; height: 20px !important; padding: 0 !important; margin: 0 !important;
+  border: none !important; border-radius: 10px !important;
+  background: #155c73 !important; color: #ffffff !important; cursor: pointer !important;
+}
+#ob-win-controls {
+  flex: 0 0 auto !important;
+  display: inline-flex !important; align-items: center !important; gap: 2px !important;
+  margin-left: 4px !important; padding-left: 4px !important; border-left: 1px solid #c6d3dc !important;
+}
+#ob-chrome .ob-win-btn {
+  flex: 0 0 auto !important;
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  width: 26px !important; height: 22px !important; padding: 0 !important; margin: 0 !important;
+  border: none !important; border-radius: 5px !important;
+  background: transparent !important; color: #1f3343 !important; cursor: pointer !important;
+}
+#ob-chrome .ob-win-btn:hover { background: #dce7ef !important; }
+#ob-chrome .ob-win-btn.ob-win-close:hover { background: #e81123 !important; color: #ffffff !important; }
+#ob-bookmarks {
+  display: flex !important; align-items: center !important; flex-wrap: nowrap !important;
+  gap: 5px !important; overflow: hidden !important; height: 19px !important;
+}
+#ob-chrome .ob-bm {
+  flex: 0 0 auto !important;
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  gap: 4px !important; height: 18px !important; padding: 0 7px !important; margin: 0 !important;
+  border: 1px solid transparent !important; border-radius: 6px !important;
+  background: transparent !important; color: #1f3343 !important; font-size: 10px !important;
+  line-height: 18px !important; cursor: pointer !important; white-space: nowrap !important;
+}
+#ob-chrome .ob-bm:hover { background: #dce7ef !important; }
+#ob-chrome #ob-offer-yes, #ob-chrome #ob-offer-no { background: #ffffff !important; border-color: #c6d3dc !important; }
+#ob-bm-list {
+  display: flex !important; align-items: center !important; flex-wrap: nowrap !important;
+  flex: 1 1 auto !important; min-width: 0 !important; overflow: hidden !important;
+  gap: 5px !important; height: 19px !important;
+}
+#ob-chrome .ob-bm-all.ob-bm-open { background: #dce7ef !important; }
+#ob-bm-menu {
+  position: fixed !important; top: 84px !important; right: 8px !important; width: 220px !important;
+  z-index: 999999 !important; box-sizing: border-box !important; padding: 5px !important; margin: 0 !important;
+  background: #ffffff !important; border: 1px solid #c6d3dc !important; border-radius: 8px !important;
+}
+#ob-bm-menu .ob-bm-item {
+  display: flex !important; align-items: center !important; gap: 8px !important; width: 100% !important;
+  height: 26px !important; padding: 0 8px !important; margin: 0 !important; box-sizing: border-box !important;
+  border: none !important; border-radius: 5px !important; background: transparent !important;
+  color: #1f3343 !important; font-family: sans-serif !important; font-size: 12px !important;
+  text-align: left !important; white-space: nowrap !important; cursor: pointer !important;
+}
+#ob-bm-menu .ob-bm-item:hover { background: #cfe4f0 !important; color: #155c73 !important; }
+#ob-chrome .ob-ask {
+  flex: 0 1 auto !important; min-width: 0 !important; overflow: hidden !important; text-overflow: ellipsis !important;
+  color: #1f3343 !important; font-size: 11px !important; white-space: nowrap !important;
+}
+#ob-chrome .ob-status {
+  flex: 0 1 auto !important; min-width: 0 !important; overflow: hidden !important; text-overflow: ellipsis !important; color: #5a7081 !important; font-size: 10px !important; white-space: nowrap !important;
+}
+#ob-chrome .ob-msg {
+  flex: 0 1 auto !important; min-width: 0 !important; overflow: hidden !important; text-overflow: ellipsis !important; color: #a73620 !important; font-size: 10px !important; white-space: nowrap !important;
+}
+#ob-content { padding-top: 82px; }
+.ob-video-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: #0d1117;
+  border: 1px solid #24303c;
+  border-radius: 8px;
+  overflow: hidden;
+  width: 100%;
+  max-width: 854px;
+  margin: 8px 0;
+}
+.ob-video-frame {
+  display: block;
+  width: 100%;
+  max-width: 854px;
+  min-height: 220px;
+  max-height: 440px;
+  object-fit: contain;
+  background: #000000;
+  cursor: pointer;
+}
+.ob-video-overlay { position: absolute; left: 0; right: 0; bottom: 0; }
+.ob-video-track {
+ display: flex; justify-content: flex-start; align-items: center; width: 100%; height: 16px; background: rgba(120, 124, 134, 0.55); border: 0; padding: 0; cursor: pointer;
+}
+.ob-video-progress, .ob-video-buffer { display: block; height: 16px; width: 0; pointer-events: none; }
+.ob-video-progress { background: #ff183c; }
+.ob-video-buffer { background: #b8bbc3; }
+.ob-video-thumb { display: block; flex: 0 0 14px; width: 14px; height: 14px; border-radius: 50%; background: #fff; pointer-events: none; }
+.ob-video-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  background: rgba(13, 17, 23, 0.6);
+  color: #e6edf3;
+  font-family: sans-serif;
+  font-size: 12px;
+}
+.ob-video-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 5px;
+  background: rgba(33, 38, 45, 0.55);
+  color: #e6edf3;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 22px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ob-video-btn:hover {
+  background: #30363d;
+  border-color: #58a6ff;
+  color: #ffffff;
+}
+.ob-video-time {
+  padding-right: 12px;
+  margin-left: auto;
+  color: #ffffff;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#ob-content, #ob-content *, #ob-content *::before, #ob-content *::after {
+  background-attachment: scroll !important;
+  mask: none !important;
+  mask-image: none !important;
+  -webkit-mask: none !important;
+  -webkit-mask-image: none !important;
+  mix-blend-mode: normal !important;
+}

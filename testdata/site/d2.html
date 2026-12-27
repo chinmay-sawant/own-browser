@@ -1,0 +1,15 @@
+<!doctype html>
+<button id="inc" type="button">Increment</button>
+<p id="count">0</p>
+<script>
+  const button = document.getElementById("inc");
+  const count = document.getElementById("count");
+  let n = 0;
+  button.addEventListener("click", () => {
+    count.textContent = String(++n);
+    console.log("click", n);
+    Promise.resolve().then(() => console.log("promise"));
+    queueMicrotask(() => console.log("microtask"));
+    setTimeout(() => console.log("timer"), 0);
+  });
+</script>

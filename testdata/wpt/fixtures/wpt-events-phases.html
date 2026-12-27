@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WPT Event Phases</title></head>
+<body>
+  <div id="outer"><div id="inner"><button id="btn">Go</button></div></div>
+  <output id="status">pending</output>
+  <script>
+    const log = [];
+    const outer = document.getElementById("outer");
+    const inner = document.getElementById("inner");
+    const btn = document.getElementById("btn");
+    outer.addEventListener("click", () => log.push("outer-cap"), true);
+    inner.addEventListener("click", () => log.push("inner-cap"), true);
+    btn.addEventListener("click", () => log.push("btn-target"));
+    inner.addEventListener("click", e => { log.push("inner-bubble"); e.stopPropagation(); });
+    outer.addEventListener("click", () => log.push("outer-bubble"));
+    btn.click();
+    const got = log.join(",");
+    document.getElementById("status").textContent =
+      got === "outer-cap,inner-cap,btn-target,inner-bubble" ? "PASS" : "FAIL:" + got;
+  </script>
+</body>
+</html>

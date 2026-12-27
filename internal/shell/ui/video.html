@@ -1,0 +1,18 @@
+<div class="ob-video-wrap" id="ob-video-wrap-{{.Index:int}}">{{/**/ -}}
+<img class="ob-video-frame" id="ob-video-img-{{.Index}}" src="{{.Source}}" alt="Video"{{if .Style:string}} style="{{.Style}}"{{end}}/>{{/**/ -}}
+{{if .Controls}}{{/**/ -}}
+<div class="ob-video-overlay"><div id="ob-video-controls-{{.Index}}">{{/**/ -}}
+<button type="button" class="ob-video-track" id="ob-video-track-{{.Index}}" aria-label="Seek">{{/**/ -}}
+<span id="ob-video-progress-{{.Index}}" class="ob-video-progress"></span>{{/**/ -}}
+<span id="ob-video-thumb-{{.Index}}" class="ob-video-thumb"></span>{{/**/ -}}
+<span id="ob-video-buffer-{{.Index}}" class="ob-video-buffer"></span>{{/**/ -}}
+</button>{{/**/ -}}
+<div class="ob-video-bar">{{/**/ -}}
+<button type="button" id="ob-video-toggle-{{.Index}}" class="ob-video-btn">{{.ToggleLabel}}</button>{{/**/ -}}
+<span id="ob-video-time-{{.Index}}" class="ob-video-time">0:00 / 0:00</span>{{/**/ -}}
+<button type="button" id="ob-video-back-{{.Index}}" class="ob-video-btn">-10s</button>{{/**/ -}}
+<button type="button" id="ob-video-fwd-{{.Index}}" class="ob-video-btn">+10s</button>{{/**/ -}}
+<button type="button" id="ob-video-mute-{{.Index}}" class="ob-video-btn">Mute</button>{{/**/ -}}
+</div></div></div>{{/**/ -}}
+{{end}}{{/**/ -}}
+</div>{{/**/ -}}

@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WPT Fetch and AbortController</title></head>
+<body>
+  <output id="status">pending</output>
+  <script>
+    const ac = new AbortController();
+    ac.abort();
+    let abortOk = false;
+    fetch("/api/items", { signal: ac.signal }).catch(err => {
+      abortOk = err && err.name === "AbortError";
+      return fetch("/api/items");
+    }).then(resp => resp.json()).then(data => {
+      const ok = abortOk && Array.isArray(data) && data.length === 1 && data[0] === "Read";
+      document.getElementById("status").textContent = ok ? "PASS" : "FAIL:" + JSON.stringify(data);
+    }).catch(err => {
+      document.getElementById("status").textContent = "FAIL:" + String(err);
+    });
+  </script>
+</body>
+</html>

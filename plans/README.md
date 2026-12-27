@@ -2,7 +2,7 @@
 
 > **Parent:** [Own Browser](https://github.com/chinmay-sawant/own-browser) · Root implementation plan
 >
-> **Status:** Planning only. No executable, dependency lock, browser test or benchmark exists yet.
+> **Status:** Phases 1–8 and 11 (Linux preview candidate) pass on Linux under Xvfb; Phase 9 isolation/broker checks pass on Linux (independent security review and non-Linux hosts remain open); Phase 10 local compatibility harness passes (host reference-browser and native AT comparisons remain open). See [todo application results](07-todo-app.md#observations), [tabs and storage results](08-tabs-and-storage.md#observations), [isolation results](09-isolation.md#observations), [compatibility results](10-compatibility.md#observations) and [preview decision](11-release.md#observations).
 >
 > **Estimated effort:** One experienced Go developer working full time could spend 2–4 weeks on the static reader and another 4–8 weeks reaching trusted interactive examples. Re-estimate after phases 1 and 4. Allow several more months for site compatibility and isolation. No date for general browsing.
 
@@ -12,9 +12,9 @@
 
 The first useful result is a desktop window that opens a document, paints its text and styles, and follows a relative link. Build that before creating a JavaScript runtime. The second result is a button whose own script changes its painted label. The third is a small application that loads JSON, edits a list and stops pending requests when the user leaves.
 
-Each numbered file owns its tasks and evidence. This index tracks the route through them. Each phase includes Go practices for the work at hand. [Version notes](versions.md) record what upstream published. [Fixtures](fixtures.md) give exact inputs, expected pictures, traces and measurement commands. Paths outside `plans/` below are proposed paths in this repository. Commands describe future checks.
+Each numbered file owns its tasks and evidence. This index tracks the route through them. Each phase includes Go practices for the work at hand. [Version notes](versions.md) record what upstream published. [Fixtures](fixtures.md) give exact inputs, expected pictures, traces and measurement commands. Paths and checks in open phases describe proposed work.
 
-**Start with [01 · First window](01-first-window.md).** The first review should show the same blue card at two widths. Leave tabs, external networking and script execution out of that change.
+The embedded examples pass [scripted text](04-ekuma.md#observations), [interaction](05-events.md#observations), [live DOM](06-live-dom.md#native-zoom-validation), the [local todo application](07-todo-app.md#observations), [tabs and storage](08-tabs-and-storage.md#observations) and [preview release measurements](11-release.md#observations). [Isolation](09-isolation.md#observations) and [compatibility](10-compatibility.md#observations) suites pass on Linux; [later web APIs](12-more-web-apis.md) remain demand-driven.
 
 ## Executive Summary
 
@@ -69,7 +69,7 @@ Keep browser-specific behavior here. OwnFrame stays usable without JavaScript. D
 
 ### Using the examples
 
-Each numbered file pairs a proposed Go implementation fragment with a visible result or failure case. The fragments omit package declarations and imports. Start with the smallest observation in the file and add the next behavior only after it passes. The examples in these plans have not been compiled.
+Each numbered file pairs a proposed Go implementation fragment with a visible result or failure case. The fragments omit package declarations and imports. Start with the smallest observation in the file and add the next behavior only after it passes. The source and tests in the repository are authoritative for implemented phases.
 
 The [shared fixtures](fixtures.md) contain the full input pages. Use the [version snapshot](versions.md) to reproduce the initial dependency proposal. Record newer pins where the implementation actually selects them.
 
@@ -97,3 +97,8 @@ The [shared fixtures](fixtures.md) contain the full input pages. Use the [versio
 | Later APIs | Named consumer, relevant policy and test harness | Select by observed failures, independent of table order |
 
 If work stops after one milestone, leave the next action beside its first unchecked prerequisite. Do not copy the checklist into a second progress file.
+
+## Follow-up checklists
+
+- [Gaps still to close](13-gap-checklist.md)
+- [Status of phases 01-12](14-earlier-plans-status.md)

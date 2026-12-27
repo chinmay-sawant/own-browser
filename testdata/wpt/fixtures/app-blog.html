@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Engineering Blog</title>
+  <style>
+    body { margin: 16px; font-family: sans-serif; }
+    article { max-width: 640px; }
+  </style>
+</head>
+<body>
+  <article>
+    <h1 id="headline">Building a Minimal Browser Engine</h1>
+    <p id="byline">By Own Browser Team</p>
+    <p id="body-text">Deterministic layout and event traces make compatibility bugs actionable.</p>
+    <button id="bookmark">Bookmark</button>
+    <span id="saved-state">Unsaved</span>
+  </article>
+  <output id="status">pending</output>
+  <script>
+    const btn = document.getElementById("bookmark");
+    const state = document.getElementById("saved-state");
+    btn.addEventListener("click", () => {
+      state.textContent = "Bookmarked";
+      document.getElementById("status").textContent = "PASS";
+    });
+    btn.click();
+  </script>
+</body>
+</html>

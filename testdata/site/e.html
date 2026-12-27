@@ -1,0 +1,19 @@
+<!doctype html>
+<div id="left"><span id="same">first</span></div>
+<div id="right"><span id="same">second</span></div>
+<script>
+  const left = document.getElementById("left");
+  const right = document.getElementById("right");
+  const first = document.getElementById("same");
+  const initial = document.querySelectorAll("#same");
+  right.appendChild(first);
+  if (first !== right.lastChild) throw Error("wrapper changed");
+  if (left.children.length !== 0) throw Error("copy instead of move");
+  if (document.getElementById("same").textContent !== "second") throw Error("order");
+  first.remove();
+  if (initial.length !== 2 || initial[0] !== first) throw Error("live query result");
+  first.id = "moved";
+  first.textContent = "<b>literal</b>";
+  left.appendChild(first);
+  if (document.getElementById("moved") !== first) throw Error("lost handle");
+</script>

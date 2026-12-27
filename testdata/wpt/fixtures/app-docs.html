@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Own Browser Docs</title>
+  <style>
+    body { margin: 16px; font-family: sans-serif; }
+    nav a { margin-right: 12px; }
+    pre { padding: 8px; }
+  </style>
+</head>
+<body>
+  <nav aria-label="Documentation">
+    <a id="nav-start" href="#getting-started">Getting Started</a>
+    <a id="nav-api" href="#api">API</a>
+  </nav>
+  <main>
+    <h1 id="title">Engine Architecture</h1>
+    <p id="intro">Own Browser parses HTML into a single authoritative DOM.</p>
+    <pre id="code">document.getElementById("title")</pre>
+    <button id="toggle-details">Show Details</button>
+    <p id="details">Collapsed</p>
+  </main>
+  <output id="status">pending</output>
+  <script>
+    const btn = document.getElementById("toggle-details");
+    const details = document.getElementById("details");
+    btn.addEventListener("click", () => {
+      details.textContent = "Expanded: Blinkless + Ekuma + OwnFrame";
+      document.getElementById("status").textContent = "PASS";
+    });
+    btn.click();
+  </script>
+</body>
+</html>

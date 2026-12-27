@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WPT Timers</title></head>
+<body>
+  <output id="status">pending</output>
+  <script>
+    const order = [];
+    const cancelled = setTimeout(() => order.push("cancelled"), 15);
+    clearTimeout(cancelled);
+    setTimeout(() => order.push("second"), 20);
+    setTimeout(() => order.push("first"), 5);
+    setTimeout(() => {
+      const got = order.join(",");
+      document.getElementById("status").textContent = got === "first,second" ? "PASS" : "FAIL:" + got;
+    }, 30);
+  </script>
+</body>
+</html>

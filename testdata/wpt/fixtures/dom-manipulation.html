@@ -1,0 +1,126 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WPT DOM Manipulation</title></head>
+<body>
+  <div id="sandbox">
+    <section id="card" class="card" data-user-id="42">
+      <!-- initial comment -->
+      <span id="leaf" class="item">Leaf</span>
+      <span id="second" class="item">Second</span>
+    </section>
+    <div id="adj-host"><p id="adj-mid">mid</p></div>
+    <div id="child-ops"><span id="anchor">anchor</span></div>
+    <div id="outer-box" class="box"><b>hi</b></div>
+    <button id="toggle-btn">Toggle</button>
+  </div>
+  <output id="status">pending</output>
+  <script>
+    const failures = [];
+    function check(name, cond) {
+      if (!cond) failures.push(name);
+    }
+
+    try {
+      const sandbox = document.getElementById("sandbox");
+      const card = document.getElementById("card");
+      const leaf = document.getElementById("leaf");
+      const second = document.getElementById("second");
+
+      // document.createComment
+      const comment = document.createComment("marker");
+      card.appendChild(comment);
+      check("createComment", comment.nodeType === 8 && comment.nodeName === "#comment");
+
+      // document.createElementNS (SVG)
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("width", "24");
+      sandbox.appendChild(svg);
+      check("createElementNS", svg && svg.nodeType === 1 && svg.tagName.toLowerCase() === "svg" && svg.getAttribute("width") === "24");
+
+      // document.documentElement
+      check("documentElement", document.documentElement && document.documentElement.nodeType === 1 && document.documentElement.tagName.toUpperCase() === "HTML");
+
+      // cloneNode(true)
+      const clone = card.cloneNode(true);
+      clone.id = "card-clone";
+      check("cloneNode-deep", clone !== card && clone.firstElementChild && clone.firstElementChild.textContent === "Leaf" && card.id === "card");
+
+      // contains & isConnected
+      check("contains", sandbox.contains(leaf) === true && card.contains(card) === true && leaf.contains(card) === false);
+      const detached = document.createElement("div");
+      check("isConnected", leaf.isConnected === true && detached.isConnected === false);
+
+      // closest
+      check("closest", leaf.closest(".card") === card && leaf.closest("#nonexistent") === null);
+
+      // dataset (camelCase <-> data-*)
+      check("dataset-read", card.dataset.userId === "42");
+      card.dataset.activeTab = "profile";
+      check("dataset-write", card.getAttribute("data-active-tab") === "profile" && card.dataset.activeTab === "profile");
+
+      // parentElement / firstElementChild / nextElementSibling
+      check("parentElement", leaf.parentElement === card);
+      check("firstElementChild", card.firstElementChild === leaf);
+      check("nextElementSibling", leaf.nextElementSibling === second);
+
+      // insertAdjacentHTML
+      const adjHost = document.getElementById("adj-host");
+      const adjMid = document.getElementById("adj-mid");
+      adjHost.insertAdjacentHTML("afterbegin", "<em id='ab'>ab</em>");
+      adjHost.insertAdjacentHTML("beforeend", "<em id='be'>be</em>");
+      adjMid.insertAdjacentHTML("beforebegin", "<i id='bb'>bb</i>");
+      adjMid.insertAdjacentHTML("afterend", "<i id='ae'>ae</i>");
+      const adjIds = [];
+      for (let el = adjHost.firstElementChild; el; el = el.nextElementSibling) {
+        adjIds.push(el.id);
+      }
+      check("insertAdjacentHTML", adjIds.join(",") === "ab,bb,adj-mid,ae,be");
+
+      // append / prepend / before / after / replaceWith
+      const childOps = document.getElementById("child-ops");
+      const anchor = document.getElementById("anchor");
+      const pre = document.createElement("span"); pre.id = "pre";
+      const bef = document.createElement("span"); bef.id = "bef";
+      const aft = document.createElement("span"); aft.id = "aft";
+      const app = document.createElement("span"); app.id = "app";
+      const rep = document.createElement("span"); rep.id = "rep";
+      childOps.prepend(pre);
+      anchor.before(bef);
+      anchor.after(aft);
+      childOps.append(app);
+      anchor.replaceWith(rep);
+      const opIds = [];
+      for (let el = childOps.firstElementChild; el; el = el.nextElementSibling) {
+        opIds.push(el.id);
+      }
+      check("ChildParentNode-ops", opIds.join(",") === "pre,bef,rep,aft,app");
+
+      // getElementsByClassName & getElementsByTagName
+      const byClass = document.getElementsByClassName("item");
+      check("getElementsByClassName", byClass && byClass.length === 2);
+      const byTag = adjHost.getElementsByTagName("em");
+      check("getElementsByTagName", byTag && byTag.length === 2);
+
+      // outerHTML
+      const outerBox = document.getElementById("outer-box");
+      const outer = outerBox.outerHTML;
+      check("outerHTML", typeof outer === "string" && outer.indexOf("outer-box") !== -1 && outer.indexOf("<b>hi</b>") !== -1);
+
+      // toggleAttribute
+      const btn = document.getElementById("toggle-btn");
+      const t1 = btn.toggleAttribute("disabled");
+      const has1 = btn.hasAttribute("disabled");
+      const t2 = btn.toggleAttribute("disabled");
+      const has2 = btn.hasAttribute("disabled");
+      const t3 = btn.toggleAttribute("disabled", true);
+      const has3 = btn.hasAttribute("disabled");
+      check("toggleAttribute", t1 === true && has1 === true && t2 === false && has2 === false && t3 === true && has3 === true);
+    } catch (err) {
+      failures.push("exception:" + (err && err.message ? err.message : String(err)));
+    }
+
+    document.getElementById("status").textContent =
+      failures.length === 0 ? "PASS" : "FAIL:" + failures.join(",");
+  </script>
+</body>
+</html>

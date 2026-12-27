@@ -1,0 +1,53 @@
+<!doctype html>
+<title>Interactive examples</title>
+<style>
+  #examples { max-width: 680px; padding: 24px; color: #17283b; font: 16px sans-serif; }
+  #examples h1 { font-size: 26px; margin: 0 0 12px; }
+  #examples a { color: #155c73; }
+  #examples button { background: #155c73; color: white; border: none; border-radius: 6px; padding: 8px 14px; }
+  #examples .slot { background: #edf2f6; padding: 12px; margin: 8px 0; min-height: 24px; }
+  #examples span { display: inline-block; padding: 4px 12px; background: #dcecff; }
+</style>
+<div id="examples">
+  <h1>Interactive examples</h1>
+  <p><a href="/d1">Scripted text</a> · <a href="/d2">Click counter</a> · <a href="/e">Live DOM</a></p>
+  <p>Click “first”, move it, then click it again. Its listener follows it.</p>
+  <div class="slot" id="left"><span id="same">first</span></div>
+  <div class="slot" id="right"><span id="same">second</span></div>
+  <button id="move" type="button">Move</button>
+  <button id="remove" type="button">Remove</button>
+  <button id="restore" type="button">Reinsert</button>
+  <p id="hits">Clicks on first: 0</p>
+  <button id="delay" type="button">Start a two-second timer</button>
+  <p id="status">Idle</p>
+  <p><a id="next" href="/book/next.html">Open chapter two on the second click</a></p>
+  <p>Type here <input id="edit" type="text" value=""></p>
+  <p id="echo"></p>
+</div>
+<script>
+  const byId = id => document.getElementById(id);
+  document.addEventListener("DOMContentLoaded", () => console.log("DOMContentLoaded"));
+  window.addEventListener("load", () => console.log("load"));
+  const edit = byId("edit");
+  edit.addEventListener("input", () => byId("echo").textContent = edit.value);
+  const first = byId("same");
+  let hits = 0;
+  first.addEventListener("click", () => byId("hits").textContent = "Clicks on first: " + ++hits);
+  byId("move").addEventListener("click", () => byId("right").appendChild(first));
+  byId("remove").addEventListener("click", () => first.remove());
+  byId("restore").addEventListener("click", () => {
+    first.id = "moved";
+    first.textContent = "<b>literal</b>";
+    byId("left").appendChild(first);
+  });
+  let timer;
+  byId("delay").addEventListener("click", () => {
+    clearTimeout(timer);
+    byId("status").textContent = "Waiting";
+    timer = setTimeout(() => byId("status").textContent = "Timer fired", 2000);
+  });
+  byId("next").addEventListener("click", e => {
+    e.preventDefault();
+    byId("status").textContent = "First navigation cancelled";
+  }, {once: true});
+</script>

@@ -1,0 +1,76 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WPT Custom Events</title></head>
+<body>
+  <div id="parent"><button id="child">Target</button></div>
+  <output id="status">pending</output>
+  <script>
+    const failures = [];
+    function check(name, cond) {
+      if (!cond) failures.push(name);
+    }
+
+    try {
+      const parent = document.getElementById("parent");
+      const child = document.getElementById("child");
+
+      // 1. new Event('ping', {bubbles: true, cancelable: true}) + bubbling child -> parent -> document -> window
+      const bubbleLog = [];
+      child.addEventListener("ping", () => bubbleLog.push("child"));
+      parent.addEventListener("ping", () => bubbleLog.push("parent"));
+      document.addEventListener("ping", () => bubbleLog.push("document"));
+      window.addEventListener("ping", () => bubbleLog.push("window"));
+
+      const ping = new Event("ping", { bubbles: true, cancelable: true });
+      const pingNotCanceled = child.dispatchEvent(ping);
+      check("Event-props", ping.type === "ping" && ping.bubbles === true && ping.cancelable === true);
+      check("Event-bubble-path", bubbleLog.join(",") === "child,parent,document,window");
+      check("Event-not-canceled", pingNotCanceled === true);
+
+      // 2. new CustomEvent('update', {bubbles: true, detail: {count: 42}})
+      let seenDetail = null;
+      parent.addEventListener("update", e => {
+        seenDetail = e.detail;
+      });
+      const ce = new CustomEvent("update", { bubbles: true, detail: { count: 42 } });
+      child.dispatchEvent(ce);
+      check("CustomEvent-detail", seenDetail && seenDetail.count === 42 && ce.type === "update" && ce.bubbles === true);
+
+      // 3. preventDefault() returns false from dispatchEvent
+      parent.addEventListener("cancel-me", e => {
+        e.preventDefault();
+      });
+      const cancelEvt = new Event("cancel-me", { bubbles: true, cancelable: true });
+      const cancelRes = child.dispatchEvent(cancelEvt);
+      check("preventDefault-return-false", cancelRes === false && cancelEvt.defaultPrevented === true);
+
+      // 4. stopPropagation() stops bubbling
+      const stopLog = [];
+      child.addEventListener("stop-me", e => {
+        stopLog.push("child");
+        e.stopPropagation();
+      });
+      parent.addEventListener("stop-me", () => stopLog.push("parent"));
+      document.addEventListener("stop-me", () => stopLog.push("document"));
+      window.addEventListener("stop-me", () => stopLog.push("window"));
+      child.dispatchEvent(new Event("stop-me", { bubbles: true }));
+      check("stopPropagation", stopLog.join(",") === "child");
+
+      // 5. document.createEvent('Event')
+      let legacyFired = false;
+      parent.addEventListener("legacy", () => {
+        legacyFired = true;
+      });
+      const legacy = document.createEvent("Event");
+      legacy.initEvent("legacy", true, true);
+      child.dispatchEvent(legacy);
+      check("createEvent-Event", legacyFired === true && legacy.type === "legacy");
+    } catch (err) {
+      failures.push("exception:" + (err && err.message ? err.message : String(err)));
+    }
+
+    document.getElementById("status").textContent =
+      failures.length === 0 ? "PASS" : "FAIL:" + failures.join(",");
+  </script>
+</body>
+</html>

@@ -1,0 +1,85 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WPT CSS Selectors</title></head>
+<body>
+  <div id="attr-tests">
+    <a id="a1" data-tags="alpha beta gamma" lang="en-US" href="https://example.test/app.js" title="hello world!" data-case="abc">Link 1</a>
+    <a id="a2" data-tags="alphabeta" lang="en" href="http://example.test/style.css" title="other" data-case="xyz">Link 2</a>
+    <a id="a3" lang="english" href="https://example.test/main.mjs">Link 3</a>
+  </div>
+
+  <div id="sibling-tests">
+    <h2>Heading</h2>
+    <p id="p1">First paragraph</p>
+    <span id="s1">Span 1</span>
+    <p id="p2">Second paragraph</p>
+    <span id="s2">Span 2</span>
+  </div>
+
+  <ul id="list-tests">
+    <li id="li1" class="a">1</li>
+    <li id="li2" class="b skip">2</li>
+    <li id="li3" class="c">3</li>
+    <li id="li4" class="a">4</li>
+  </ul>
+
+  <div id="state-tests">
+    <input id="cb-on" type="checkbox" checked>
+    <input id="cb-off" type="checkbox">
+    <button id="btn-dis" disabled>Disabled</button>
+    <button id="btn-en">Enabled</button>
+    <div id="empty-div"></div>
+    <div id="nonempty-div">text</div>
+  </div>
+
+  <output id="status">pending</output>
+  <script>
+    const failures = [];
+    function idsOf(sel) {
+      const list = document.querySelectorAll(sel);
+      const out = [];
+      for (let i = 0; i < list.length; i++) out.push(list[i].id);
+      return out.join(",");
+    }
+    function check(name, cond) {
+      if (!cond) failures.push(name);
+    }
+
+    try {
+      // Attribute selectors
+      check("attr-~=", idsOf('[data-tags~="beta"]') === "a1");
+      check("attr-|=", idsOf('[lang|="en"]') === "a1,a2");
+      check("attr-^=", idsOf('[href^="https://"]') === "a1,a3");
+      check("attr-$=", idsOf('[href$=".js"]') === "a1");
+      check("attr-*=", idsOf('[title*="world"]') === "a1");
+      check("attr-i", idsOf('[data-case="ABC" i]') === "a1");
+
+      // Sibling combinators
+      check("adjacent-+", idsOf("#sibling-tests h2 + p") === "p1");
+      check("general-~", idsOf("#sibling-tests h2 ~ span") === "s1,s2");
+
+      // Structural pseudo-classes
+      check("first-child", idsOf("#list-tests li:first-child") === "li1");
+      check("last-child", idsOf("#list-tests li:last-child") === "li4");
+      check("nth-child-odd", idsOf("#list-tests li:nth-child(2n+1)") === "li1,li3");
+
+      // Logical pseudo-classes
+      check("not", idsOf("#list-tests li:not(.skip)") === "li1,li3,li4");
+      check("is", idsOf("#list-tests :is(.a, .b)") === "li1,li2,li4");
+      check("where", idsOf("#list-tests :where(.a, .b)") === "li1,li2,li4");
+
+      // State & root pseudo-classes
+      check("checked", idsOf("#state-tests input:checked") === "cb-on");
+      check("disabled", idsOf("#state-tests button:disabled") === "btn-dis");
+      check("empty", idsOf("#state-tests div:empty") === "empty-div");
+      const rootEl = document.querySelector(":root");
+      check("root", rootEl === document.documentElement && rootEl.tagName.toUpperCase() === "HTML");
+    } catch (err) {
+      failures.push("exception:" + (err && err.message ? err.message : String(err)));
+    }
+
+    document.getElementById("status").textContent =
+      failures.length === 0 ? "PASS" : "FAIL:" + failures.join(",");
+  </script>
+</body>
+</html>

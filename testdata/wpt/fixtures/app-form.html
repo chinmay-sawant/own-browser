@@ -1,0 +1,40 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Account Settings Form</title>
+  <style>
+    body { margin: 16px; font-family: sans-serif; }
+    label { display: block; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <form id="settings">
+    <label for="username">Username</label>
+    <input id="username" name="username" type="text" value="alice">
+    <label for="secret">Password</label>
+    <input id="secret" name="secret" type="password" value="s3cr3t-pass">
+    <label for="notify">Email notifications</label>
+    <input id="notify" name="notify" type="checkbox" checked>
+    <label for="role">Role</label>
+    <select id="role" name="role">
+      <option value="reader">Reader</option>
+      <option value="editor" selected>Editor</option>
+    </select>
+    <button id="submit-btn" type="button">Save Settings</button>
+  </form>
+  <output id="status">pending</output>
+  <script>
+    const form = document.getElementById("settings");
+    const btn = document.getElementById("submit-btn");
+    btn.addEventListener("click", () => {
+      const fd = new FormData(form);
+      const ok = fd.get("username") === "alice" &&
+        fd.get("role") === "editor" &&
+        document.getElementById("notify").checked === true;
+      document.getElementById("status").textContent = ok ? "PASS" : "FAIL";
+    });
+    btn.click();
+  </script>
+</body>
+</html>

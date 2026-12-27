@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Delegated Click Fixture</title>
+  <style>
+    body { margin: 0; padding: 16px; font-family: sans-serif; }
+    #app { display: block; width: 320px; padding: 12px; }
+    #save { display: inline-block; padding: 16px 28px; }
+    #label { display: inline-block; width: 64px; height: 24px; }
+    #result { display: block; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <div id="app"><button id="save"><span id="label">Save</span></button></div>
+  <output id="result">Waiting</output>
+  <script>
+    document.getElementById("app").addEventListener("click", event => {
+      document.getElementById("result").textContent =
+        event.target.id + " / " + event.currentTarget.id;
+    });
+  </script>
+</body>
+</html>
